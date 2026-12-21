@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>虎皮鹦鹉互动页面</title>
+    <link rel="stylesheet" href="css/index.css">
+</head>
+<body>
+    <div class="container">
+        <h1>虎皮鹦鹉互动页面</h1>
+        <div class="sound-buttons">
+            <button onclick="playSound('1_1')">播放声音 1</button>
+            <button onclick="playSound('1_2')">播放声音 2</button>
+        </div>
+        <div class="speech-section">
+            <input type="text" id="textToSpeechInput" placeholder="输入文字...">
+            <button onclick="textToSpeech()">文字转语音</button>
+        </div>
+        <div class="controls">
+            <label class="loop-control">
+                <input type="checkbox" id="loopCheckbox"> 循环播放
+            </label>
+        </div>
+        <div class="call-section">
+            <button id="callButton">开始通话</button>
+            <p class="tips">注意：使用通话功能需要允许浏览器访问麦克风</p>
+        </div>
+    </div>
+    <script src="js/index.js"></script>
+</body>
+</html>
