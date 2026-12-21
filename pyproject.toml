@@ -1,0 +1,15 @@
+[project]
+name = "budgie"
+version = "0.1.0"
+description = "Budgie sound board and reference vocalization analyzer"
+requires-python = ">=3.9"
+dependencies = [
+    "tornado>=6.4",
+    "aiofiles>=23.2",
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "pyaudio>=0.2.14",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]

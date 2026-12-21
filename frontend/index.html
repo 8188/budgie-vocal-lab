@@ -1,32 +1,124 @@
 <!DOCTYPE html>
-<html lang="zh">
+<html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>虎皮鹦鹉互动页面</title>
-    <link rel="stylesheet" href="css/index.css">
+    <title>虎皮鹦鹉声学互动台</title>
+    <link rel="stylesheet" href="css/index.css?v=2">
 </head>
 <body>
-    <div class="container">
-        <h1>虎皮鹦鹉互动页面</h1>
-        <div class="sound-buttons">
-            <button onclick="playSound('1_1')">播放声音 1</button>
-            <button onclick="playSound('1_2')">播放声音 2</button>
-        </div>
-        <div class="speech-section">
-            <input type="text" id="textToSpeechInput" placeholder="输入文字...">
-            <button onclick="textToSpeech()">文字转语音</button>
-        </div>
-        <div class="controls">
-            <label class="loop-control">
-                <input type="checkbox" id="loopCheckbox"> 循环播放
-            </label>
-        </div>
-        <div class="call-section">
-            <button id="callButton">开始通话</button>
-            <p class="tips">注意：使用通话功能需要允许浏览器访问麦克风</p>
-        </div>
+    <div class="bg-grid" aria-hidden="true"></div>
+
+    <div class="app">
+        <header class="topbar">
+            <div class="brand">
+                <div class="brand-avatar">
+                    <img src="resources/pics/Companion-Budgie.jpg" alt="虎皮鹦鹉">
+                </div>
+                <div class="brand-text">
+                    <div class="eyebrow">BUDGIE ACOUSTIC LAB</div>
+                    <h1>虎皮鹦鹉声学互动台</h1>
+                    <p class="sub">Raspberry Pi · WM8960 双工音频</p>
+                </div>
+            </div>
+            <div class="status-bar">
+                <span class="chip" id="chipServer"><i class="dot"></i>服务器 <b id="serverState">连接中</b></span>
+                <span class="chip" id="chipSpeaker"><i class="dot"></i>扬声器 <b id="speakerState">空闲</b></span>
+                <span class="chip" id="chipMic"><i class="dot"></i>麦克风 <b id="micState">未监听</b></span>
+            </div>
+        </header>
+
+        <main class="grid">
+            <section class="panel soundboard" aria-labelledby="soundboardTitle">
+                <div class="panel-head">
+                    <div>
+                        <h2 id="soundboardTitle">声板</h2>
+                        <p class="panel-sub">由树莓派 WM8960 扬声器播放</p>
+                    </div>
+                    <label class="switch" title="循环播放">
+                        <input type="checkbox" id="loopToggle">
+                        <span class="switch-track"><span class="switch-thumb"></span></span>
+                        <span class="switch-label">循环</span>
+                    </label>
+                </div>
+                <div id="soundList" class="sound-list">
+                    <p class="empty-hint">正在读取声音列表…</p>
+                </div>
+                <p class="panel-foot">同一时刻只播放一个样本，点击其他样本会直接切换。</p>
+            </section>
+
+            <section class="panel monitor" aria-labelledby="monitorTitle">
+                <div class="panel-head">
+                    <div>
+                        <h2 id="monitorTitle">麦克风监听</h2>
+                        <p class="panel-sub">WM8960 麦克风 → 浏览器实时回传</p>
+                    </div>
+                    <span class="mono-badge" id="micRate">48 kHz</span>
+                </div>
+
+                <div class="scope-wrap">
+                    <canvas id="scopeCanvas" aria-hidden="true"></canvas>
+                    <div class="scope-overlay">
+                        <span id="scopeHint">点击「开始监听」实时接收树莓派麦克风声音</span>
+                    </div>
+                </div>
+
+                <div class="level-row">
+                    <span class="level-label">电平</span>
+                    <div class="level-track"><div class="level-fill" id="levelFill"></div></div>
+                    <span class="level-value" id="levelValue">-∞ dB</span>
+                </div>
+
+                <div class="monitor-controls">
+                    <button class="btn primary" id="monitorBtn" type="button">
+                        <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <rect x="9" y="3" width="6" height="11" rx="3"></rect>
+                            <path d="M5 11a7 7 0 0 0 14 0"></path>
+                            <path d="M12 18v3"></path>
+                        </svg>
+                        <span class="btn-text">开始监听</span>
+                    </button>
+                    <label class="volume-control">
+                        <span>监听音量</span>
+                        <input type="range" id="volumeSlider" min="0" max="200" value="100" step="5" aria-label="监听音量">
+                    </label>
+                    <label class="switch" title="对麦克风声音做实时参考识别">
+                        <input type="checkbox" id="liveAnalyzeToggle">
+                        <span class="switch-track"><span class="switch-thumb"></span></span>
+                        <span class="switch-label">实时识别</span>
+                    </label>
+                </div>
+
+                <div class="live-feed-wrap">
+                    <div class="feed-head">
+                        <h3>实时识别 <span class="tag">参考</span></h3>
+                        <span class="feed-meta" id="feedMeta">等待开启</span>
+                    </div>
+                    <div id="liveFeed" class="live-feed">
+                        <p class="empty-hint">开启监听和「实时识别」后，检测到的叫声会显示在这里。</p>
+                    </div>
+                </div>
+            </section>
+
+            <section class="panel analysis" id="analysisPanel" aria-live="polite" aria-labelledby="analysisTitle">
+                <div class="panel-head">
+                    <div>
+                        <h2 id="analysisTitle">参考分析</h2>
+                        <p class="panel-sub" id="analysisSub">选择声音样本后点击「分析」查看结果</p>
+                    </div>
+                </div>
+                <div id="analysisBody" class="analysis-body">
+                    <p class="empty-hint">分析基于声学特征规则推断，结果仅作参考。</p>
+                </div>
+            </section>
+        </main>
+
+        <footer class="footer">
+            叫声解读由声学特征规则推断，仅作参考，不代表对叫声含义的确定翻译。
+        </footer>
     </div>
-    <script src="js/index.js"></script>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script src="js/index.js?v=2"></script>
 </body>
 </html>
