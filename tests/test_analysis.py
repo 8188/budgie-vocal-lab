@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(ROOT, "backend"))
 
 from analysis import analyze_recording, analyze_wav_bytes, decode_wav, extract_features, load_wav, segment  # noqa: E402
 from analysis.classify import classify_element, score_states, segment_flags  # noqa: E402
+from analysis.flap import analyze_flap  # noqa: E402
 from analysis.service import LiveAnalyzer  # noqa: E402
 
 SR = 22050
@@ -119,6 +120,130 @@ def test_state_scoring_prefers_dominant_pattern():
     assert score_states([], 4.0)["winning"] == "calm"
 
 
+def test_soft_noisy_cluck_is_detected_as_bird_call():
+    feat = {
+        "duration_ms": 230,
+        "dominant_hz": 3300,
+        "flatness": 0.24,
+        "harmonicity": 0.55,
+        "fm_span_ratio": 0.50,
+        "vhigh_ratio": 0.04,
+        "bird_band_ratio": 0.70,
+        "low_band_ratio": 0.25,
+        "rel_db": -4.8,
+        "onset_count": 1,
+        "am_depth_db": 3,
+        "am_rate_hz": 4,
+        "rise_ratio": 0.2,
+    }
+    etype, _, _ = classify_element(feat)
+    assert etype == "noisy"
+    flags = segment_flags(feat, etype)
+    assert flags["bird_like"] is True
+    assert flags["cluck_like"] is True
+    assert flags["contact_like"] is True
+    seg = {"type": etype, "duration_ms": feat["duration_ms"], "features": feat, "flags": flags}
+    assert score_states([seg], 2.0)["winning"] == "contact"
+
+
+def test_hum_masked_angry_cluck_is_detected():
+    feat = {
+        "duration_ms": 418,
+        "dominant_hz": 3165,
+        "flatness": 0.21,
+        "harmonicity": 0.81,
+        "fm_span_ratio": 0.54,
+        "vhigh_ratio": 0.007,
+        "bird_band_ratio": 0.26,
+        "low_band_ratio": 0.74,
+        "rel_db": 4.0,
+        "onset_count": 2,
+        "am_depth_db": 6,
+        "am_rate_hz": 5,
+        "rise_ratio": 0.2,
+    }
+    etype, _, _ = classify_element(feat)
+    assert etype == "noisy"
+    flags = segment_flags(feat, etype)
+    assert flags["bird_like"] is True
+    assert flags["cluck_like"] is True
+    seg = {"type": etype, "duration_ms": feat["duration_ms"], "features": feat, "flags": flags}
+    assert score_states([seg], 2.0)["winning"] == "contact"
+
+
+def test_low_frequency_object_noise_is_not_cluck():
+    feat = {
+        "duration_ms": 475,
+        "dominant_hz": 2261,
+        "flatness": 0.295,
+        "harmonicity": 0.54,
+        "fm_span_ratio": 0.25,
+        "vhigh_ratio": 0.07,
+        "bird_band_ratio": 0.69,
+        "low_band_ratio": 0.24,
+        "rel_db": 0.0,
+        "onset_count": 2,
+        "am_depth_db": 5,
+        "am_rate_hz": 5,
+        "rise_ratio": 0.2,
+    }
+    etype, _, _ = classify_element(feat)
+    assert etype == "noisy"
+    flags = segment_flags(feat, etype)
+    assert flags["bird_like"] is False
+    assert flags["cluck_like"] is False
+    seg = {"type": etype, "duration_ms": feat["duration_ms"], "features": feat, "flags": flags}
+    assert score_states([seg], 2.0)["winning"] == "other"
+
+
+def test_low_dominant_rough_bird_call_is_cluck():
+    feat = {
+        "duration_ms": 380,
+        "dominant_hz": 2240,
+        "flatness": 0.18,
+        "harmonicity": 0.62,
+        "fm_span_ratio": 0.55,
+        "vhigh_ratio": 0.03,
+        "bird_band_ratio": 0.68,
+        "low_band_ratio": 0.28,
+        "rel_db": 0.0,
+        "onset_count": 1,
+        "am_depth_db": 4,
+        "am_rate_hz": 5,
+        "rise_ratio": 0.2,
+    }
+    etype, _, _ = classify_element(feat)
+    flags = segment_flags(feat, etype)
+    assert flags["bird_like"] is True
+    assert flags["cluck_like"] is True
+    assert segment_flags(dict(feat, flatness=0.06), etype)["bird_like"] is False
+
+
+def test_human_sibilant_is_not_cluck():
+    feat = {
+        "duration_ms": 334,
+        "dominant_hz": 3854,
+        "flatness": 0.33,
+        "harmonicity": 0.29,
+        "fm_span_ratio": 0.92,
+        "vhigh_ratio": 0.06,
+        "bird_band_ratio": 0.56,
+        "low_band_ratio": 0.38,
+        "rel_db": 0.0,
+        "onset_count": 2,
+        "am_depth_db": 5,
+        "am_rate_hz": 5,
+        "rise_ratio": 0.2,
+    }
+    etype, _, _ = classify_element(feat)
+    assert etype == "noisy"
+    flags = segment_flags(feat, etype)
+    assert flags["bird_like"] is False
+    assert flags["cluck_like"] is False
+    seg = {"type": etype, "duration_ms": feat["duration_ms"], "features": feat, "flags": flags}
+    assert score_states([seg], 2.0)["winning"] == "other"
+
+
 def test_analyze_real_sample_end_to_end():
     with open(SAMPLE, "rb") as f:
         result = analyze_wav_bytes(f.read())
@@ -134,6 +259,22 @@ def test_analyze_real_sample_end_to_end():
 def test_analyze_recording_rejects_unreadable_wav():
     with pytest.raises(Exception):
         decode_wav(b"not a wav file")
+
+
+def test_low_frequency_sound_is_not_budgie_chatter():
+    t = _t(0.4)
+    # 模拟人声基频/低共振峰：400~800Hz 组成的一串音节
+    parts = []
+    for f0 in (400, 600, 500, 700, 450, 650):
+        env = np.hanning(int(SR * 0.25))
+        parts.append(0.4 * np.sin(2 * np.pi * f0 * _t(0.25)) * env)
+        parts.append(np.zeros(int(SR * 0.08)))
+    x = np.concatenate(parts).astype(np.float32)
+    result = analyze_recording(x, SR, window_s=4.0)
+    assert result["n_segments"] >= 3
+    assert all(seg["type"] == "other" for seg in result["segments"])
+    assert result["summary"]["state"] == "other"
+    json.dumps(result)
 
 
 def test_live_analyzer_emits_detection_after_utterance():
@@ -158,8 +299,80 @@ def test_live_analyzer_emits_detection_after_utterance():
     json.dumps(ev)
 
 
+def test_live_analyzer_catches_soft_call_above_noise():
+    sr = 44100
+    rng = np.random.default_rng(4)
+    noise = 0.003 * rng.standard_normal(int(sr * 5)).astype(np.float32)
+    live = LiveAnalyzer(sr=sr, silence_ms=350.0)
+    for i in range(0, noise.size, 1024):
+        live.push(noise[i : i + 1024])
+
+    t = np.arange(int(sr * 2.0)) / sr
+    x = (0.003 * rng.standard_normal(t.size)).astype(np.float32)
+    start = int(sr * 0.8)
+    d = 0.18
+    tt = np.arange(int(sr * d)) / sr
+    inst = 2300 + 800 * np.sin(np.pi * tt / d)
+    chirp = 0.02 * np.sin(2 * np.pi * np.cumsum(inst) / sr) * np.hanning(tt.size)
+    x[start : start + chirp.size] += chirp.astype(np.float32)
+
+    events = []
+    for i in range(0, x.size, 1024):
+        ev = live.push(x[i : i + 1024])
+        if ev:
+            events.append(ev)
+    assert len(events) == 1
+    assert events[0]["result"]["summary"]["state"] in ("alarm", "begging", "contact", "chatter")
+
+
+def test_live_analyzer_does_not_cut_ongoing_call_at_max_utterance():
+    sr = 16000
+    live = LiveAnalyzer(sr=sr, silence_ms=200.0, max_utterance_s=0.5)
+    chunk = 512
+    silence = np.zeros(chunk * 10, dtype=np.float32)
+    tone = (0.35 * np.sin(2 * np.pi * 2500 * np.arange(int(sr * 0.8)) / sr)).astype(np.float32)
+    events = []
+    for x in (tone, silence):
+        for i in range(0, x.size, chunk):
+            ev = live.push(x[i : i + chunk])
+            if ev:
+                events.append(ev)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["kind"] == "detection"
+    assert ev["utterance_end_s"] - ev["utterance_start_s"] >= 0.75
+
+
 def test_live_analyzer_ignores_silence():
     live = LiveAnalyzer(sr=16000, silence_ms=200.0)
     silence = np.zeros(512, dtype=np.float32)
     for _ in range(30):
         assert live.push(silence) is None
+
+
+def test_short_broadband_clink_is_not_bird_call():
+    rng = np.random.default_rng(2)
+    x = np.zeros(int(SR * 1.0), dtype=np.float32)
+    burst = 0.4 * rng.standard_normal(int(SR * 0.12)).astype(np.float32)
+    start = int(SR * 0.3)
+    x[start : start + burst.size] = burst
+    result = analyze_recording(x, SR)
+    assert result["summary"]["state"] not in ("alarm", "begging", "contact", "chatter", "flap")
+
+
+def test_synthetic_wing_flutter_is_detected_as_flap():
+    from scipy.signal import butter, sosfilt
+
+    rng = np.random.default_rng(3)
+    sos = butter(4, [400 / (SR / 2), 5500 / (SR / 2)], btype="band", output="sos")
+    t = _t(0.7)
+    env = (0.5 + 0.4 * np.sin(2 * np.pi * 12 * t)) ** 2
+    noise = sosfilt(sos, rng.standard_normal(t.size))
+    x = (noise * env).astype(np.float32)
+    flap = analyze_flap(x, SR)
+    assert flap["is_flap"] is True
+    assert 8 <= flap["features"]["rate_hz"] <= 30
+    result = analyze_recording(x, SR)
+    assert result["flap"]["is_flap"] is True
+    assert result["summary"]["state"] == "flap"
+    json.dumps(result)

@@ -25,7 +25,7 @@ class SegmentParams:
     merge_gap_ms: float = 25.0
     min_dur_ms: float = 12.0
     max_dur_ms: float = 8000.0
-    rel_threshold_db: float = 12.0
+    rel_threshold_db: float = 8.0
     peak_drop_db: float = 32.0
     abs_floor_db: float = -60.0
 

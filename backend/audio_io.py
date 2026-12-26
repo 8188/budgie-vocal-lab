@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import deque
 
 import numpy as np
 
 from analysis.audio import decode_wav
+from analysis.classify import RECORDABLE_STATES
+from analysis.service import LiveAnalyzer
+from clips import slice_clip_pcm
 
 try:
     import pyaudio
@@ -15,6 +19,9 @@ except Exception:
     pyaudio = None
 
 SAMPLE_RATE = 48000
+# WM8960 在 48kHz 单声道采集时会持续占满一个 CPU 核；44.1kHz 采集只需约 8%
+MIC_SAMPLE_RATE = 44100
+MIC_BUFFER_CHUNKS = 120
 PLAYBACK_CHANNELS = 2
 CHUNK_FRAMES = 1024
 
@@ -138,9 +145,10 @@ class AudioPlayer:
 
 
 class MicHub:
-    """单个采集线程向所有 WebSocket 客户端分发麦克风 PCM。
+    """常驻采集线程：向所有 WebSocket 客户端分发麦克风 PCM，并持续用共享分析器检测叫声。
 
-    client 需要提供 on_chunk(bytes) 和 on_error(str)，二者可能在采集线程中被调用。
+    client 需要提供 on_chunk(bytes)、on_error(str) 和 on_detection(dict)；
+    on_chunk/on_error 可能在采集线程中被调用，on_detection 由主线程广播。
     """
 
     def __init__(self):
@@ -148,45 +156,92 @@ class MicHub:
         self._clients: set = set()
         self._thread = None
         self._error = None
+        self._running = False
+        self._analyzer = LiveAnalyzer(sr=MIC_SAMPLE_RATE)
+        self._analyzer_lock = threading.Lock()
+        self._recent = deque(maxlen=MIC_BUFFER_CHUNKS)
+        self._paused_until = 0.0
+        self._on_detection = None
 
     def status(self) -> dict:
         with self._lock:
-            return {"clients": len(self._clients), "error": self._error}
+            return {
+                "clients": len(self._clients),
+                "error": self._error,
+                "running": self._thread is not None and self._thread.is_alive(),
+                "sample_rate": MIC_SAMPLE_RATE,
+                "paused": time.monotonic() < self._paused_until,
+            }
+
+    def pause_for(self, seconds: float) -> None:
+        """临时暂停分析/统计/录音保存（例如浏览器播放录音时），seconds<=0 立即恢复。"""
+        with self._lock:
+            self._paused_until = time.monotonic() + max(0.0, float(seconds)) if seconds > 0 else 0.0
+        with self._analyzer_lock:
+            self._analyzer.reset()
+            self._recent.clear()
+
+    def set_detection_handler(self, handler) -> None:
+        with self._lock:
+            self._on_detection = handler
 
     def add_client(self, client) -> None:
         with self._lock:
             self._clients.add(client)
-            self._error = None
-            self._ensure_thread_locked()
+        self.start()
 
     def remove_client(self, client) -> None:
         with self._lock:
             self._clients.discard(client)
 
+    def reset_analyzer(self) -> None:
+        with self._analyzer_lock:
+            self._analyzer.reset()
+            self._recent.clear()
+
+    def broadcast_detection(self, event: dict) -> None:
+        with self._lock:
+            clients = list(self._clients)
+        for client in clients:
+            try:
+                client.on_detection(event)
+            except Exception:
+                pass
+
+    def start(self) -> None:
+        with self._lock:
+            self._running = True
+            self._ensure_thread_locked()
+
+    def ensure_started(self) -> None:
+        with self._lock:
+            self._ensure_thread_locked()
+
     def _ensure_thread_locked(self) -> None:
-        if self._clients and (self._thread is None or not self._thread.is_alive()):
+        if self._running and (self._thread is None or not self._thread.is_alive()):
             self._thread = threading.Thread(target=self._run, daemon=True)
             self._thread.start()
 
     def _run(self) -> None:
         stream = None
-        failed = False
         try:
             pa = _get_pa()
             with _open_lock:
                 stream = pa.open(
                     format=pyaudio.paInt16,
                     channels=1,
-                    rate=SAMPLE_RATE,
+                    rate=MIC_SAMPLE_RATE,
                     input=True,
                     frames_per_buffer=CHUNK_FRAMES,
                 )
+            with self._lock:
+                self._error = None
             # 丢弃刚打开设备时的启动瞬态，避免把爆音当成叫声
             for _ in range(12):
                 stream.read(CHUNK_FRAMES, exception_on_overflow=False)
             while True:
                 with self._lock:
-                    if not self._clients:
+                    if not self._running:
                         break
                     clients = list(self._clients)
                 data = stream.read(CHUNK_FRAMES, exception_on_overflow=False)
@@ -195,8 +250,46 @@ class MicHub:
                         client.on_chunk(data)
                     except Exception:
                         pass
+                # 扬声器播放或浏览器播放录音期间不累计分析，避免把播放出来的声音算成鸟叫
+                try:
+                    playing = bool(player.status().get("playing"))
+                except Exception:
+                    playing = False
+                with self._lock:
+                    paused = time.monotonic() < self._paused_until
+                if playing or paused:
+                    with self._analyzer_lock:
+                        self._analyzer.reset()
+                        self._recent.clear()
+                    continue
+                try:
+                    with self._analyzer_lock:
+                        self._recent.append(data)
+                        event = self._analyzer.push_pcm16(data)
+                        clip_pcm = None
+                        if event:
+                            summary = event.get("result", {}).get("summary", {})
+                            if summary.get("state") in RECORDABLE_STATES:
+                                utterance_s = max(
+                                    0.0,
+                                    float(event.get("utterance_end_s", 0.0))
+                                    - float(event.get("utterance_start_s", 0.0)),
+                                )
+                                clip_pcm = slice_clip_pcm(
+                                    b"".join(self._recent), MIC_SAMPLE_RATE, utterance_s
+                                )
+                except Exception:
+                    event = None
+                    clip_pcm = None
+                if event:
+                    with self._lock:
+                        handler = self._on_detection
+                    if handler:
+                        try:
+                            handler(event, clip_pcm)
+                        except Exception:
+                            pass
         except Exception as e:
-            failed = True
             with self._lock:
                 self._error = str(e)
                 clients = list(self._clients)
@@ -215,8 +308,6 @@ class MicHub:
             with self._lock:
                 if self._thread is threading.current_thread():
                     self._thread = None
-                if not failed:
-                    self._ensure_thread_locked()
 
 
 player = AudioPlayer()

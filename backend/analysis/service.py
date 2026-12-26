@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .audio import decode_wav
+from .audio import ANALYSIS_SR, decode_wav, resample
 from .classify import (
     DISCLAIMER,
     ELEMENT_TYPES,
@@ -16,6 +16,7 @@ from .classify import (
     segment_flags,
 )
 from .features import extract_features
+from .flap import analyze_flap
 from .segment import SegmentParams, segment
 
 
@@ -56,9 +57,18 @@ def _pick_state(scores: dict) -> tuple[str, float]:
     return top_state, round(max(0.3, min(0.85, conf)), 2)
 
 
-def _summary(segments: list[dict], duration_s: float) -> dict:
+def _summary(segments: list[dict], duration_s: float, flap: dict | None = None) -> dict:
     res = score_states(segments, duration_s)
     state, conf = _pick_state(res["scores"])
+    flap = flap or {}
+    scores = dict(res["scores"])
+    scores["flap"] = flap.get("score", 0.0) if flap.get("is_flap") else 0.0
+    if flap.get("is_flap") and state not in ("alarm", "begging", "contact", "chatter"):
+        state = "flap"
+        conf = round(float(flap.get("score", 0.6)), 2)
+        explanation = f"{flap.get('reason', '呈规律重复的宽带扑动声')}，不计入鸟叫次数。"
+    else:
+        explanation = explain_state(state, segments, duration_s)
     types = {}
     for s in segments:
         types[s["type"]] = types.get(s["type"], 0) + 1
@@ -67,8 +77,8 @@ def _summary(segments: list[dict], duration_s: float) -> dict:
         "state_label": STATE_LABELS[state],
         "state_confidence": conf,
         "state_desc": STATE_DESC[state],
-        "scores": res["scores"],
-        "explanation": explain_state(state, segments, duration_s),
+        "scores": scores,
+        "explanation": explanation,
         "type_counts": types,
     }
 
@@ -83,6 +93,7 @@ def analyze_recording(
     x = np.asarray(x, dtype=np.float32)
     duration_s = x.size / sr if sr else 0.0
     segments, _ = _analyze_segments(x, sr, params)
+    flap = analyze_flap(x, sr)
 
     windows: list[dict] = []
     if segments:
@@ -110,7 +121,7 @@ def analyze_recording(
                 }
             )
 
-    summary = _summary(segments, duration_s)
+    summary = _summary(segments, duration_s, flap)
     public_segments = [
         {k: v for k, v in s.items() if k != "flags"} for s in segments
     ]
@@ -121,6 +132,7 @@ def analyze_recording(
         "segments": public_segments,
         "windows": windows,
         "summary": summary,
+        "flap": flap,
         "disclaimer": DISCLAIMER,
     }
 
@@ -136,7 +148,8 @@ class LiveAnalyzer:
     def __init__(self, sr: int = 48000, silence_ms: float = 350.0, max_utterance_s: float = 8.0):
         self.sr = sr
         self.silence_ms = silence_ms
-        self.max_samples = int(max_utterance_s * sr)
+        # 连续环境声一直触发时按上限切段；额外留 1 秒余量，避免把跨边界的短促叫声截断
+        self.hard_max_samples = int((max_utterance_s + max(1.0, silence_ms / 1000.0)) * sr)
         self.params = SegmentParams()
         self.reset()
 
@@ -149,7 +162,7 @@ class LiveAnalyzer:
         self._noise_db = -55.0
 
     def _threshold(self) -> float:
-        return max(self._noise_db + 12.0, -52.0)
+        return max(self._noise_db + 8.0, -54.0)
 
     def push_pcm16(self, data: bytes) -> dict | None:
         pcm = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
@@ -175,7 +188,7 @@ class LiveAnalyzer:
                 self._buf = np.zeros(0, dtype=np.float32)
             self._silence_ms = 0.0
             self._buf = np.concatenate([self._buf, chunk])
-            if self._buf.size >= self.max_samples:
+            if self._buf.size >= self.hard_max_samples:
                 event = self._finalize()
         elif self._in_utterance:
             self._silence_ms += chunk_ms
@@ -194,12 +207,16 @@ class LiveAnalyzer:
         self._buf = np.zeros(0, dtype=np.float32)
         if buf.size < int(0.05 * self.sr):
             return None
-        result = analyze_recording(buf, self.sr, window_s=max(4.0, buf.size / self.sr))
-        if result["n_segments"] == 0:
+        end_s = start_s + buf.size / self.sr
+        analysis_buf = buf if self.sr == ANALYSIS_SR else resample(buf, self.sr, ANALYSIS_SR)
+        result = analyze_recording(
+            analysis_buf, ANALYSIS_SR, window_s=max(4.0, analysis_buf.size / ANALYSIS_SR)
+        )
+        if result["n_segments"] == 0 and not result.get("flap", {}).get("is_flap"):
             return None
         return {
             "kind": "detection",
             "utterance_start_s": round(start_s, 2),
-            "utterance_end_s": round(start_s + buf.size / self.sr, 2),
+            "utterance_end_s": round(end_s, 2),
             "result": result,
         }

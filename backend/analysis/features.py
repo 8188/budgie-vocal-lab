@@ -51,6 +51,20 @@ def extract_features(x: np.ndarray, sr: int, ref_peak_db: float | None = None) -
     spec_frames = power[:, band]
 
     avg_raw = spec_frames.mean(axis=0)
+    avg_all = power.mean(axis=0)
+    total_all = float(avg_all.sum()) + eps
+
+    def band_ratio(lo: float, hi: float) -> float:
+        mask = (freqs >= lo) & (freqs < hi)
+        return float(avg_all[mask].sum() / total_all)
+
+    sub_ratio = band_ratio(0.0, 300.0)
+    low_ratio = band_ratio(300.0, 1000.0)
+    mid_ratio = band_ratio(1000.0, 3000.0)
+    high_ratio = band_ratio(3000.0, 6000.0)
+    vhigh_ratio = band_ratio(6000.0, 12000.0)
+    bird_band_ratio = mid_ratio + high_ratio
+
     smooth_bins = 5
     avg_smooth = uniform_filter1d(avg_raw, size=smooth_bins, mode="nearest")
     total = float(avg_raw.sum()) + eps
@@ -120,6 +134,13 @@ def extract_features(x: np.ndarray, sr: int, ref_peak_db: float | None = None) -
         "mean_db": round(mean_db, 1),
         "dominant_hz": round(dominant_hz, 0),
         "centroid_hz": round(centroid_hz, 0),
+        "sub_ratio": round(sub_ratio, 3),
+        "low_ratio": round(low_ratio, 3),
+        "mid_ratio": round(mid_ratio, 3),
+        "high_ratio": round(high_ratio, 3),
+        "vhigh_ratio": round(vhigh_ratio, 3),
+        "bird_band_ratio": round(bird_band_ratio, 3),
+        "low_band_ratio": round(sub_ratio + low_ratio, 3),
         "bandwidth_hz": round(bandwidth_hz, 0),
         "rolloff_hz": round(rolloff_hz, 0),
         "flatness": round(flatness, 4),

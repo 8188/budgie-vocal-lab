@@ -4,7 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>虎皮鹦鹉声学互动台</title>
-    <link rel="stylesheet" href="css/index.css?v=2">
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23050912'/%3E%3Cpath d='M10 32h6l4-14 6 28 6-20 5 12 4-6h13' fill='none' stroke='%232dd4bf' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="css/index.css?v=12">
 </head>
 <body>
     <div class="bg-grid" aria-hidden="true"></div>
@@ -18,18 +19,25 @@
                 <div class="brand-text">
                     <div class="eyebrow">BUDGIE ACOUSTIC LAB</div>
                     <h1>虎皮鹦鹉声学互动台</h1>
-                    <p class="sub">Raspberry Pi · WM8960 双工音频</p>
+                    <p class="sub">Raspberry Pi · WM8960 双工音频 · 监听 44.1 kHz / 播放 48 kHz</p>
                 </div>
             </div>
             <div class="status-bar">
                 <span class="chip" id="chipServer"><i class="dot"></i>服务器 <b id="serverState">连接中</b></span>
-                <span class="chip" id="chipSpeaker"><i class="dot"></i>扬声器 <b id="speakerState">空闲</b></span>
+                <span class="chip" id="chipSpeaker"><i class="dot"></i>播放 <b id="speakerState">空闲</b></span>
                 <span class="chip" id="chipMic"><i class="dot"></i>麦克风 <b id="micState">未监听</b></span>
             </div>
         </header>
 
+        <nav class="tabs" role="tablist" aria-label="功能标签页">
+            <button class="tab active" id="tab-console" type="button" role="tab" data-tab="console" aria-selected="true" aria-controls="soundboardPanel monitorPanel">声板与监听</button>
+            <button class="tab" id="tab-clips" type="button" role="tab" data-tab="clips" aria-selected="false" aria-controls="clipsPanel">叫声录音 <span class="tab-badge" id="clipsTabBadge">0</span></button>
+            <button class="tab" id="tab-stats" type="button" role="tab" data-tab="stats" aria-selected="false" aria-controls="statsPanel">统计与电费</button>
+            <button class="tab" id="tab-analysis" type="button" role="tab" data-tab="analysis" aria-selected="false" aria-controls="analysisPanel">参考分析</button>
+        </nav>
+
         <main class="grid">
-            <section class="panel soundboard" aria-labelledby="soundboardTitle">
+            <section class="panel soundboard" id="soundboardPanel" role="tabpanel" aria-labelledby="tab-console" data-tab-panel="console">
                 <div class="panel-head">
                     <div>
                         <h2 id="soundboardTitle">声板</h2>
@@ -44,22 +52,22 @@
                 <div id="soundList" class="sound-list">
                     <p class="empty-hint">正在读取声音列表…</p>
                 </div>
-                <p class="panel-foot">同一时刻只播放一个样本，点击其他样本会直接切换。</p>
+                <p class="panel-foot">同一时刻只播放一个声音；树莓派扬声器播放期间麦克风会暂停统计和录音保存。</p>
             </section>
 
-            <section class="panel monitor" aria-labelledby="monitorTitle">
+            <section class="panel monitor" id="monitorPanel" role="tabpanel" aria-labelledby="tab-console" data-tab-panel="console">
                 <div class="panel-head">
                     <div>
                         <h2 id="monitorTitle">麦克风监听</h2>
                         <p class="panel-sub">WM8960 麦克风 → 浏览器实时回传</p>
                     </div>
-                    <span class="mono-badge" id="micRate">48 kHz</span>
+                    <span class="mono-badge" id="micRate">44.1 kHz</span>
                 </div>
 
                 <div class="scope-wrap">
                     <canvas id="scopeCanvas" aria-hidden="true"></canvas>
                     <div class="scope-overlay">
-                        <span id="scopeHint">点击「开始监听」实时接收树莓派麦克风声音</span>
+                        <span id="scopeHint">正在连接树莓派麦克风…</span>
                     </div>
                 </div>
 
@@ -78,9 +86,10 @@
                         </svg>
                         <span class="btn-text">开始监听</span>
                     </button>
-                    <label class="volume-control">
+                    <label class="volume-control" title="只调节当前浏览器里麦克风实时监听的声音，不影响识别阈值和统计">
                         <span>监听音量</span>
-                        <input type="range" id="volumeSlider" min="0" max="200" value="100" step="5" aria-label="监听音量">
+                        <input type="range" id="volumeSlider" min="0" max="200" value="0" step="5" aria-label="监听音量">
+                        <span class="volume-value" id="volumeValue">静音</span>
                     </label>
                     <label class="switch" title="对麦克风声音做实时参考识别">
                         <input type="checkbox" id="liveAnalyzeToggle">
@@ -88,23 +97,72 @@
                         <span class="switch-label">实时识别</span>
                     </label>
                 </div>
+                <p class="control-hint">监听音量默认静音，调到 0 时浏览器不再播放麦克风声音；它只影响麦克风实时监听，不影响识别、统计，也不影响你点击录音时的播放。</p>
 
                 <div class="live-feed-wrap">
                     <div class="feed-head">
                         <h3>实时识别 <span class="tag">参考</span></h3>
-                        <span class="feed-meta" id="feedMeta">等待开启</span>
+                        <span class="feed-meta" id="feedMeta">识别已关闭</span>
                     </div>
                     <div id="liveFeed" class="live-feed">
-                        <p class="empty-hint">开启监听和「实时识别」后，检测到的叫声会显示在这里。</p>
+                        <p class="empty-hint">打开「实时识别」后，检测到的叫声会显示在这里；鸟叫和扑翅声会在后台分别保存为短录音。</p>
                     </div>
                 </div>
             </section>
 
-            <section class="panel analysis" id="analysisPanel" aria-live="polite" aria-labelledby="analysisTitle">
+            <section class="panel clips" id="clipsPanel" role="tabpanel" aria-labelledby="tab-clips" data-tab-panel="clips" hidden>
+                <div class="panel-head">
+                    <div>
+                        <h2 id="clipsTitle">叫声录音</h2>
+                        <p class="panel-sub">后台检测到鸟叫或扑翅声时自动保存 1–3 秒短片段（北京时间 UTC+8）；点击播放只在当前浏览器发声，不影响树莓派监听；可标记虎皮 / 其他鸟 / 非鸟叫、添加注释、一键复制时间并勾选删除</p>
+                    </div>
+                    <div class="clips-tools">
+                        <span class="storage-pill" id="clipsStorage">叫声录音 —</span>
+                        <span class="storage-pill" id="audioStorage">全部音频 —</span>
+                        <button class="btn ghost small" id="clipsRefresh" type="button">刷新</button>
+                    </div>
+                </div>
+                <div class="clips-bulk">
+                    <label class="check-label"><input type="checkbox" id="clipsSelectAll"> 全选</label>
+                    <span class="bulk-count" id="clipsSelectedCount">已选 0 段</span>
+                    <button class="btn ghost small clips-filter-btn" id="clipsFilterUnlabeled" type="button" aria-pressed="false">只看未标注 (0)</button>
+                    <button class="btn ghost small" id="clipsSelectNotBird" type="button" disabled>选中非鸟叫</button>
+                    <button class="btn danger small" id="clipsDeleteSelected" type="button" disabled>删除选中</button>
+                </div>
+                <div id="clipsList" class="clips-list">
+                    <p class="empty-hint">正在读取叫声录音…</p>
+                </div>
+                <p class="panel-foot">只保存鸟叫（惊叫/乞食/联络/鸣叫）和扑翅声，安静片段和环境噪声不计数也不保存；录音不会自动删除，仅统计段数和占用空间，需要时请自行迁移或勾选删除。标记为「其他鸟」的录音单列为其他鸟叫，不计入虎皮鹦鹉次数；标记为「非鸟叫」或手动删除录音后，对应记录会自动从统计中剔除。新录音会尝试自动预标注并显示置信度，判断概率较分散的会注明「建议人工确认」，请优先核对这类片段；「只看未标注」可筛出所有还没标记的录音。浏览器播放录音只在当前电脑发声，不会暂停树莓派监听。</p>
+            </section>
+
+            <section class="panel stats" id="statsPanel" role="tabpanel" aria-labelledby="tab-stats" data-tab-panel="stats" hidden>
+                <div class="panel-head">
+                    <div>
+                        <h2 id="statsTitle">统计与电费</h2>
+                        <p class="panel-sub">可选时间段，默认当日；时间均为北京时间（UTC+8），每 15 秒刷新</p>
+                    </div>
+                    <div class="stats-tools">
+                        <div class="preset-group" role="group" aria-label="快捷时间段">
+                            <button class="preset-btn active" type="button" data-preset="today">当日</button>
+                            <button class="preset-btn" type="button" data-preset="7">近 7 天</button>
+                            <button class="preset-btn" type="button" data-preset="30">近 30 天</button>
+                        </div>
+                        <label class="field-label">从 <input type="date" id="statsStart" class="field-input" aria-label="开始日期"></label>
+                        <label class="field-label">到 <input type="date" id="statsEnd" class="field-input" aria-label="结束日期"></label>
+                        <label class="field-label">电价 <input type="number" id="priceInput" class="field-input price-input" min="0" max="20" step="0.01" value="0.6" inputmode="decimal" aria-label="电价，元每千瓦时"> 元/kWh</label>
+                        <button class="btn ghost small" id="statsRefresh" type="button">刷新</button>
+                    </div>
+                </div>
+                <div id="statsBody" class="stats-body">
+                    <p class="empty-hint">正在读取统计…</p>
+                </div>
+            </section>
+
+            <section class="panel analysis" id="analysisPanel" role="tabpanel" aria-labelledby="tab-analysis" data-tab-panel="analysis" hidden aria-live="polite">
                 <div class="panel-head">
                     <div>
                         <h2 id="analysisTitle">参考分析</h2>
-                        <p class="panel-sub" id="analysisSub">选择声音样本后点击「分析」查看结果</p>
+                        <p class="panel-sub" id="analysisSub">在「声板与监听」里选择样本后点击「分析」查看结果</p>
                     </div>
                 </div>
                 <div id="analysisBody" class="analysis-body">
@@ -114,11 +172,17 @@
         </main>
 
         <footer class="footer">
-            叫声解读由声学特征规则推断，仅作参考，不代表对叫声含义的确定翻译。
+            <div class="footer-mascot">
+                <img src="resources/pics/budgie_illustration.png" alt="虎皮鹦鹉插画">
+                <div class="footer-text">
+                    <p>叫声解读由声学特征规则推断，仅作参考，不代表对叫声含义的确定翻译。</p>
+                    <p class="footer-credit">头像照片：项目内置素材 · 插画：Openclipart（CC0 公共领域） · 北京时间（UTC+8）</p>
+                </div>
+            </div>
         </footer>
     </div>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
-    <script src="js/index.js?v=2"></script>
+    <script src="js/index.js?v=11"></script>
 </body>
 </html>
