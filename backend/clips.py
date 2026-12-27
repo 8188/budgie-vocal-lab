@@ -6,9 +6,14 @@ import re
 import threading
 import wave
 from datetime import datetime
+from math import gcd
+
+import numpy as np
+from scipy.signal import resample_poly
 
 from analysis.classify import RECORDABLE_STATES
 from analysis.prelabel import AUTO_LABEL_THRESHOLD, build_prelabel
+from audio_storage import libsndfile_available, write_flac
 
 CLIP_ID_RE = re.compile(r"^[0-9A-Za-z_\-]+$")
 CLIP_LABELS = ("bird", "budgie", "other_bird", "not_bird")
@@ -18,6 +23,86 @@ MIN_REAL_S = 0.3
 POST_PAD_S = 0.45
 PRE_PAD_S = 0.2
 MAX_NOTE_LEN = 500
+RECORDING_SR = 22050
+
+
+def clip_mime_type(path: str) -> str:
+    return "audio/flac" if path.lower().endswith(".flac") else "audio/wav"
+
+
+def resample_pcm16(pcm: bytes, sr: int, target_sr: int = RECORDING_SR) -> tuple[bytes, int]:
+    if sr <= target_sr:
+        return pcm, int(sr)
+    x = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype="<i2").astype(np.float32)
+    if x.size == 0:
+        return b"", int(target_sr)
+    g = gcd(int(sr), int(target_sr))
+    y = resample_poly(x, int(target_sr) // g, int(sr) // g)
+    y = np.clip(np.rint(y), -32768, 32767).astype("<i2")
+    return y.tobytes(), int(target_sr)
+
+
+def _merge_focus_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    if not intervals:
+        return []
+    intervals.sort()
+    merged = [intervals[0]]
+    for start, end in intervals[1:]:
+        prev_s, prev_e = merged[-1]
+        if start <= prev_e + 0.12:
+            merged[-1] = (prev_s, max(prev_e, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _clip_focus_intervals(segments: list[dict] | None, utterance_s: float) -> list[tuple[float, float]]:
+    if not segments or utterance_s <= 0:
+        return []
+    intervals: list[tuple[float, float]] = []
+    for seg in segments:
+        if not isinstance(seg, dict):
+            continue
+        if seg.get("type") in ("other", "click"):
+            continue
+        try:
+            start = max(0.0, float(seg.get("start_ms", 0.0)) / 1000.0)
+            end = min(utterance_s, float(seg.get("end_ms", 0.0)) / 1000.0)
+        except (TypeError, ValueError):
+            continue
+        if end - start >= 0.02:
+            intervals.append((start, end))
+    return _merge_focus_intervals(intervals)
+
+
+def _pick_focus_window(
+    focus: list[tuple[float, float]],
+    target_s: float,
+    pre_pad_s: float,
+    post_pad_s: float,
+) -> float:
+    span_start = focus[0][0]
+    span_end = focus[-1][1]
+    span_s = span_end - span_start
+    if span_s + pre_pad_s + post_pad_s <= target_s + 1e-6:
+        extra = max(0.0, target_s - span_s - pre_pad_s - post_pad_s)
+        return span_start - pre_pad_s - extra / 2.0
+    candidates = {max(0.0, span_end - post_pad_s - target_s)}
+    mid = (span_start + span_end) / 2.0
+    for start, end in focus:
+        candidates.add(max(0.0, start - pre_pad_s))
+        candidates.add(max(0.0, end - target_s + post_pad_s))
+        candidates.add(max(0.0, (start + end) / 2.0 - target_s / 2.0))
+    best_start = 0.0
+    best_key = None
+    for start in sorted(candidates):
+        end = start + target_s
+        covered = sum(max(0.0, min(end, e) - max(start, s)) for s, e in focus)
+        key = (-round(covered, 4), abs(start + target_s / 2.0 - mid), start)
+        if best_key is None or key < best_key:
+            best_key = key
+            best_start = start
+    return best_start
 
 
 def slice_clip_pcm(
@@ -28,11 +113,26 @@ def slice_clip_pcm(
     max_s: float = MAX_CLIP_S,
     post_pad_s: float = POST_PAD_S,
     pre_pad_s: float = PRE_PAD_S,
+    segments: list[dict] | None = None,
 ) -> bytes | None:
-    """从最近的单声道 int16 PCM 缓冲中截取 1~3 秒鸟叫片段，保留发声前后少量留白。"""
+    """从最近 PCM 缓冲中截取 1~3 秒片段；有检测片段时以鸟叫段为中心，避免长事件只截到尾部静音。"""
     total_frames = len(buf) // 2
     if total_frames <= 0:
         return None
+    utterance_s = max(0.0, float(utterance_s))
+    focus = _clip_focus_intervals(segments, utterance_s)
+    if focus:
+        span_s = focus[-1][1] - focus[0][0]
+        target_s = max(span_s + pre_pad_s + post_pad_s, min_s)
+        target_s = min(target_s, max_s)
+        frames = min(total_frames, int(target_s * sr))
+        if frames < int(MIN_REAL_S * sr):
+            return None
+        utt_start_frame = total_frames - int(round(utterance_s * sr))
+        desired_start_s = _pick_focus_window(focus, target_s, pre_pad_s, post_pad_s)
+        start = utt_start_frame + int(round(desired_start_s * sr))
+        start = max(0, min(total_frames - frames, start))
+        return buf[start * 2 : (start + frames) * 2]
     target_s = max(utterance_s + pre_pad_s + post_pad_s, min_s)
     target_s = min(target_s, max_s)
     frames = min(total_frames, int(target_s * sr))
@@ -43,12 +143,13 @@ def slice_clip_pcm(
 
 
 class ClipStore:
-    """把检测到的鸟叫片段保存为 WAV，并在 index.json 中维护索引与占用空间。"""
+    """把检测到的鸟叫片段保存为 FLAC（无编码器时降级 WAV），并在 index.json 中维护索引与占用空间。"""
 
     def __init__(self, directory: str):
         self.directory = directory
         os.makedirs(directory, exist_ok=True)
         self._lock = threading.Lock()
+        self._use_flac = libsndfile_available()
         self._index_path = os.path.join(directory, "index.json")
         self._clips = self._load_index()
 
@@ -66,8 +167,14 @@ class ClipStore:
             if not isinstance(meta, dict):
                 continue
             name = meta.get("file")
-            if isinstance(name, str) and os.path.exists(os.path.join(self.directory, name)):
-                clips.append(meta)
+            if not isinstance(name, str):
+                continue
+            full = os.path.join(self.directory, os.path.basename(name))
+            try:
+                if os.path.isfile(full) and os.path.getsize(full) > 0:
+                    clips.append(meta)
+            except OSError:
+                continue
         return clips
 
     def _save_index(self) -> None:
@@ -95,26 +202,44 @@ class ClipStore:
         if state not in RECORDABLE_STATES:
             return None
         now = now or datetime.now()
+        save_pcm, save_sr = resample_pcm16(pcm, int(sr))
         with self._lock:
             clip_id = self._new_id(now, state)
-            filename = f"{clip_id}.wav"
+            ext = ".flac" if self._use_flac else ".wav"
+            filename = f"{clip_id}{ext}"
             path = os.path.join(self.directory, filename)
             tmp = path + ".tmp"
-            with wave.open(tmp, "wb") as w:
-                w.setnchannels(1)
-                w.setsampwidth(2)
-                w.setframerate(int(sr))
-                w.writeframes(pcm)
-            os.replace(tmp, path)
+            try:
+                if self._use_flac:
+                    write_flac(tmp, save_pcm, save_sr)
+                else:
+                    with wave.open(tmp, "wb") as w:
+                        w.setnchannels(1)
+                        w.setsampwidth(2)
+                        w.setframerate(save_sr)
+                        w.writeframes(save_pcm)
+                if not os.path.exists(tmp) or os.path.getsize(tmp) <= 0:
+                    raise OSError("录音文件写入为空")
+                if not self._use_flac:
+                    with wave.open(tmp, "rb") as w:
+                        if w.getnframes() <= 0:
+                            raise OSError("录音文件无有效音频帧")
+                os.replace(tmp, path)
+            except Exception:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                raise
             prelabel = build_prelabel(
                 summary,
                 result.get("segments") or [],
                 result.get("flap"),
             )
             auto_label = None
-            if prelabel["prelabel_label"] and prelabel["prelabel_confidence"] >= AUTO_LABEL_THRESHOLD:
+            if prelabel["prelabel_label"] == "budgie" and prelabel["prelabel_confidence"] >= AUTO_LABEL_THRESHOLD:
                 if not prelabel["prelabel_uncertain"]:
-                    auto_label = prelabel["prelabel_label"]
+                    auto_label = "budgie"
             meta = {
                 "id": clip_id,
                 "file": filename,
@@ -122,9 +247,10 @@ class ClipStore:
                 "state": state,
                 "state_label": summary.get("state_label", state),
                 "confidence": summary.get("state_confidence"),
-                "duration_s": round(len(pcm) / 2 / sr, 2),
+                "duration_s": round(len(save_pcm) / 2 / save_sr, 2),
                 "size_bytes": os.path.getsize(path),
-                "sample_rate": int(sr),
+                "sample_rate": int(save_sr),
+                "format": "flac" if self._use_flac else "wav",
                 "utterance_s": round(
                     max(0.0, float(event.get("utterance_end_s", 0.0)) - float(event.get("utterance_start_s", 0.0))),
                     2,

@@ -12,40 +12,154 @@ from .classify import (
     STATE_LABELS,
     classify_element,
     explain_state,
+    full_band_supports_bird,
     score_states,
     segment_flags,
 )
+from .chirp import detect_chirp_bursts, highpass_audio
 from .features import extract_features
 from .flap import analyze_flap
 from .segment import SegmentParams, segment
 
 
+def _overlap_ms(a_start: float, a_end: float, b_start: float, b_end: float) -> float:
+    return max(0.0, min(a_end, b_end) - max(a_start, b_start))
+
+
+def _covered_ms(intervals: list[tuple[float, float]]) -> float:
+    if not intervals:
+        return 0.0
+    intervals.sort()
+    total = 0.0
+    cur_s, cur_e = intervals[0]
+    for s, e in intervals[1:]:
+        if s <= cur_e:
+            cur_e = max(cur_e, e)
+        else:
+            total += cur_e - cur_s
+            cur_s, cur_e = s, e
+    return total + cur_e - cur_s
+
+
+def _segment_dict(
+    index: int,
+    start_ms: float,
+    end_ms: float,
+    duration_ms: float,
+    etype: str,
+    conf: float,
+    reason: str,
+    flags: dict,
+    feat: dict,
+) -> dict:
+    return {
+        "id": index,
+        "start_ms": round(start_ms, 1),
+        "end_ms": round(end_ms, 1),
+        "duration_ms": round(duration_ms, 1),
+        "type": etype,
+        "type_label": ELEMENT_TYPES[etype]["label"],
+        "type_confidence": conf,
+        "type_reason": reason,
+        "flags": flags,
+        "features": feat,
+    }
+
+
 def _analyze_segments(x: np.ndarray, sr: int, params: SegmentParams) -> tuple[list[dict], float]:
     segs = segment(x, sr, params)
-    if not segs:
-        return [], 0.0
     rms_db = [10.0 * np.log10(np.mean(x[s.start : s.end].astype(np.float64) ** 2) + 1e-12) for s in segs]
-    ref_peak_db = max(rms_db)
-    out: list[dict] = []
-    for i, s in enumerate(segs):
+    ref_peak_db = max(rms_db) if rms_db else 0.0
+
+    entries: list[dict] = []
+    for s in segs:
         feat = extract_features(x[s.start : s.end], sr, ref_peak_db)
         etype, conf, reason = classify_element(feat)
         feat["type"] = etype
-        flags = segment_flags(feat, etype)
-        out.append(
+        legacy_flags = segment_flags(feat, etype)
+        entries.append(
             {
-                "id": i + 1,
-                "start_ms": round(s.start_ms, 1),
-                "end_ms": round(s.end_ms, 1),
-                "duration_ms": round(s.duration_ms, 1),
-                "type": etype,
-                "type_label": ELEMENT_TYPES[etype]["label"],
-                "type_confidence": conf,
-                "type_reason": reason,
-                "flags": flags,
-                "features": feat,
+                **{k: v for k, v in _segment_dict(0, s.start_ms, s.end_ms, s.duration_ms, etype, conf, reason, legacy_flags, feat).items() if k != "id"},
+                "_legacy_bird": bool(legacy_flags["bird_like"]),
             }
         )
+
+    filtered = highpass_audio(x, sr)
+    bursts = detect_chirp_bursts(x, sr, filtered)
+    synthetic_entries: list[dict] = []
+    for b in bursts:
+        bs = max(0.0, float(b["start_ms"]))
+        be = float(b["end_ms"])
+        if be - bs < 10.0:
+            continue
+        cover_intervals: list[tuple[float, float]] = []
+        for e in entries:
+            if e.get("_legacy_bird") and _overlap_ms(e["start_ms"], e["end_ms"], bs, be) > 0.0:
+                cover_intervals.append((max(bs, e["start_ms"]), min(be, e["end_ms"])))
+        covered = _covered_ms(cover_intervals)
+        if covered >= 0.65 * (be - bs):
+            continue
+        i0 = max(0, int(round(bs * sr / 1000.0)))
+        i1 = min(x.size, int(round(be * sr / 1000.0)))
+        if i1 - i0 < 16:
+            continue
+        region = filtered[i0:i1].astype(np.float32)
+        feat = extract_features(region, sr, None)
+        orig_feat = extract_features(x[i0:i1].astype(np.float32), sr, None)
+        etype, conf, reason = classify_element(feat)
+        feat["type"] = etype
+        flags = segment_flags(feat, etype, chirp_like=True)
+        if not full_band_supports_bird(feat, orig_feat):
+            flags = {k: False for k in flags}
+        full_band = {
+            k: round(float(orig_feat[k]), 4) if k != "dominant_hz" else round(float(orig_feat[k]), 0)
+            for k in (
+                "dominant_hz",
+                "flatness",
+                "harmonicity",
+                "fm_span_ratio",
+                "bird_band_ratio",
+                "low_band_ratio",
+                "vhigh_ratio",
+            )
+            if k in orig_feat
+        }
+        synthetic_entries.append(
+            {
+                **{
+                    k: v
+                    for k, v in _segment_dict(0, bs, be, be - bs, etype, conf, reason, flags, feat).items()
+                    if k != "id"
+                },
+                "full_band_features": full_band,
+                "_synthetic": True,
+            }
+        )
+
+    for e in entries:
+        chirp_overlap = any(_overlap_ms(e["start_ms"], e["end_ms"], b["start_ms"], b["end_ms"]) >= 20.0 for b in bursts)
+        e["flags"] = segment_flags(e["features"], e["type"], chirp_like=chirp_overlap)
+        e.pop("_legacy_bird", None)
+
+    all_entries = entries + synthetic_entries
+    all_entries.sort(key=lambda e: (e["start_ms"], 0 if e.get("_synthetic") else 1))
+    out = []
+    for i, e in enumerate(all_entries):
+        e.pop("_synthetic", None)
+        seg = _segment_dict(
+            i + 1,
+            e["start_ms"],
+            e["end_ms"],
+            e["duration_ms"],
+            e["type"],
+            e["type_confidence"],
+            e["type_reason"],
+            e["flags"],
+            e["features"],
+        )
+        if "full_band_features" in e:
+            seg["full_band_features"] = e["full_band_features"]
+        out.append(seg)
     return out, ref_peak_db
 
 

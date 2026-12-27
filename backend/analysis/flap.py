@@ -108,24 +108,26 @@ def analyze_flap(x: np.ndarray, sr: int) -> dict:
     # 较长的持续扑动：扑动频率慢（8~13Hz）、起伏深、频谱偏宽带
     long_flutter = {
         **common,
-        "long_duration": active_s >= 0.30,
+        "long_duration": active_s >= 0.45,
         "strong_depth": depth_db >= 8.0,
         "flap_rate": rate_hz <= 13.0,
         "clear_peaks": peak_med >= 1.40,
-        "flatness": flat >= 0.07 and flat <= 0.65,
+        "flatness": flat >= 0.07 and flat <= 0.45,
         "low_harmonic": harm <= 0.60,
         "dominant": 2400.0 <= dom <= 4500.0,
-        "vhigh": vhigh <= 0.35,
+        "bird_band": f.get("bird_band_ratio", 0.0) >= 0.78,
+        "vhigh": vhigh <= 0.16,
     }
     # 很短的扑翅/夹杂在叫声里的几下扑动，起伏不深但颤音节奏更明显
     short_flutter = {
         **common,
         "short_duration": active_s <= 0.26,
         "flap_rate": rate_hz >= 9.0,
-        "flatness": flat >= 0.15 and flat <= 0.65,
+        "flatness": flat >= 0.15 and flat <= 0.45,
         "mid_harmonic": harm >= 0.52 and harm <= 0.65,
         "dominant": 2800.0 <= dom <= 4500.0,
-        "vhigh": vhigh <= 0.35,
+        "bird_band": f.get("bird_band_ratio", 0.0) >= 0.78,
+        "vhigh": vhigh <= 0.16,
     }
     is_long = all(long_flutter.values())
     is_short = all(short_flutter.values())

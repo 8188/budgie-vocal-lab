@@ -9,7 +9,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "backend"))
 
 from analysis import analyze_recording, analyze_wav_bytes, decode_wav, extract_features, load_wav, segment  # noqa: E402
-from analysis.classify import classify_element, score_states, segment_flags  # noqa: E402
+from analysis.classify import classify_element, full_band_supports_bird, score_states, segment_flags  # noqa: E402
 from analysis.flap import analyze_flap  # noqa: E402
 from analysis.service import LiveAnalyzer  # noqa: E402
 
@@ -138,9 +138,11 @@ def test_soft_noisy_cluck_is_detected_as_bird_call():
     }
     etype, _, _ = classify_element(feat)
     assert etype == "noisy"
-    flags = segment_flags(feat, etype)
+    assert segment_flags(feat, etype)["bird_like"] is False
+    flags = segment_flags(feat, etype, chirp_like=True)
     assert flags["bird_like"] is True
     assert flags["cluck_like"] is True
+    assert flags["chirp_like"] is True
     assert flags["contact_like"] is True
     seg = {"type": etype, "duration_ms": feat["duration_ms"], "features": feat, "flags": flags}
     assert score_states([seg], 2.0)["winning"] == "contact"
@@ -164,9 +166,10 @@ def test_hum_masked_angry_cluck_is_detected():
     }
     etype, _, _ = classify_element(feat)
     assert etype == "noisy"
-    flags = segment_flags(feat, etype)
+    flags = segment_flags(feat, etype, chirp_like=True)
     assert flags["bird_like"] is True
     assert flags["cluck_like"] is True
+    assert flags["chirp_like"] is True
     seg = {"type": etype, "duration_ms": feat["duration_ms"], "features": feat, "flags": flags}
     assert score_states([seg], 2.0)["winning"] == "contact"
 
@@ -213,10 +216,11 @@ def test_low_dominant_rough_bird_call_is_cluck():
         "rise_ratio": 0.2,
     }
     etype, _, _ = classify_element(feat)
-    flags = segment_flags(feat, etype)
+    flags = segment_flags(feat, etype, chirp_like=True)
     assert flags["bird_like"] is True
     assert flags["cluck_like"] is True
-    assert segment_flags(dict(feat, flatness=0.06), etype)["bird_like"] is False
+    assert flags["chirp_like"] is True
+    assert segment_flags(dict(feat, flatness=0.06), etype, chirp_like=False)["bird_like"] is False
 
 
 def test_human_sibilant_is_not_cluck():
@@ -376,3 +380,91 @@ def test_synthetic_wing_flutter_is_detected_as_flap():
     assert result["flap"]["is_flap"] is True
     assert result["summary"]["state"] == "flap"
     json.dumps(result)
+
+
+def test_chirp_overlap_rejects_low_frequency_human_and_collision():
+    human = {
+        "duration_ms": 139,
+        "dominant_hz": 452,
+        "flatness": 0.01,
+        "harmonicity": 0.86,
+        "fm_span_ratio": 0.14,
+        "vhigh_ratio": 0.0,
+        "bird_band_ratio": 0.03,
+        "low_band_ratio": 0.97,
+        "rel_db": 3.5,
+        "onset_count": 1,
+        "am_depth_db": 8.6,
+        "am_rate_hz": 7.8,
+        "rise_ratio": 0.2,
+    }
+    etype, _, _ = classify_element(human)
+    flags = segment_flags(human, etype, chirp_like=True)
+    assert flags["bird_like"] is False
+    assert flags["chirp_like"] is False
+
+    collision = {
+        "duration_ms": 123,
+        "dominant_hz": 3058,
+        "flatness": 0.17,
+        "harmonicity": 0.77,
+        "fm_span_ratio": 0.20,
+        "vhigh_ratio": 0.30,
+        "bird_band_ratio": 0.68,
+        "low_band_ratio": 0.28,
+        "rel_db": 1.0,
+        "onset_count": 2,
+        "am_depth_db": 5.7,
+        "am_rate_hz": 8.6,
+        "rise_ratio": 0.2,
+    }
+    etype, _, _ = classify_element(collision)
+    assert segment_flags(collision, etype, chirp_like=True)["bird_like"] is False
+
+
+def test_full_band_support_rejects_low_frequency_harmonics_but_keeps_mixed_call():
+    feat = {
+        "dominant_hz": 3000.0,
+        "flatness": 0.12,
+        "harmonicity": 0.45,
+        "fm_span_ratio": 0.50,
+    }
+    # 低频嗡声/人声谐波：原始全频段主频低且谐波性强
+    hum = {"dominant_hz": 400.0, "flatness": 0.012}
+    assert full_band_supports_bird(feat, hum) is False
+    # 同上的纯周期谐波但高频残留的调频不足
+    assert full_band_supports_bird(dict(feat, fm_span_ratio=0.2), hum) is False
+    # 夹杂鸟叫：原始全频段虽被低频嗡声主导，但仍有宽带/调频支撑
+    mixed = {"dominant_hz": 600.0, "flatness": 0.08}
+    assert full_band_supports_bird(feat, mixed) is True
+    # 原始全频段主频本来就在鸟叫频段，直接放行
+    assert full_band_supports_bird(feat, {"dominant_hz": 2800.0, "flatness": 0.01}) is True
+
+
+def test_low_frequency_tone_with_weak_high_residual_is_not_bird():
+    t = _t(1.2)
+    x = (0.3 * np.sin(2 * np.pi * 400 * t)).astype(np.float32)
+    start = int(SR * 0.5)
+    tt = _t(0.15)
+    burst = 0.03 * np.sin(2 * np.pi * 3000 * tt) * np.hanning(tt.size)
+    x[start : start + burst.size] += burst.astype(np.float32)
+    result = analyze_recording(x, SR)
+    assert result["summary"]["state"] == "other"
+    synthetic = [s for s in result["segments"] if "full_band_features" in s]
+    assert synthetic
+    assert all(s["full_band_features"]["dominant_hz"] < 1500 for s in synthetic)
+
+
+def test_periodic_broadband_collision_is_not_flap():
+    from scipy.signal import butter, sosfilt
+
+    rng = np.random.default_rng(7)
+    t = _t(0.75)
+    sos = butter(4, [700 / (SR / 2), 4500 / (SR / 2)], btype="band", output="sos")
+    env = (0.15 + 0.85 * np.maximum(0, np.sin(2 * np.pi * 9.8 * t)) ** 3)
+    noise = sosfilt(sos, rng.standard_normal(t.size))
+    hsos = butter(4, [6500 / (SR / 2), 10500 / (SR / 2)], btype="band", output="sos")
+    x = (noise * env + 0.6 * sosfilt(hsos, rng.standard_normal(t.size)) * env).astype(np.float32)
+    flap = analyze_flap(x, SR)
+    assert flap["features"]["vhigh_ratio"] > 0.16
+    assert flap["is_flap"] is False

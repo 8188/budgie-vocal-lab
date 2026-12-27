@@ -198,7 +198,11 @@ class DailyStatsStore:
         price_per_kwh: float = DEFAULT_PRICE_PER_KWH,
         max_days: int = 366,
     ) -> dict:
-        today = datetime.now().date().isoformat()
+        today_date = datetime.now().date()
+        today = today_date.isoformat()
+        if not start_day and not end_day:
+            start_day = (today_date - timedelta(days=6)).isoformat()
+            end_day = today
         start_day = start_day or end_day or today
         end_day = end_day or start_day
         start_d = _parse_day(start_day)
@@ -233,27 +237,62 @@ class DailyStatsStore:
         other_bird_events: list[dict] = []
         other_count = 0
         other_recent: list[dict] = []
+        daily: list[dict] = []
         for day, data in zip(days, loaded):
             if data.get("updated"):
                 latest_updated = max(latest_updated or "", data["updated"])
             day_events = data.get("events", [])
+            day_allowed: list[dict] = []
+            day_other_bird: list[dict] = []
             for ev in day_events:
                 if ev.get("state") == "calm":
                     continue
                 if ev.get("excluded"):
                     if ev.get("excluded_reason") == "other_bird":
+                        day_other_bird.append(ev)
                         other_bird_events.append(ev)
                     continue
+                day_allowed.append(ev)
                 events.append(ev)
-            other_count += int(data.get("other_count", 0) or 0)
+            day_other_raw = int(data.get("other_count", 0) or 0)
+            other_count += day_other_raw
             other_recent.extend(data.get("recent_other") or [])
             power = data.get("power") or {}
-            energy_wh += float(power.get("energy_wh", data.get("energy_wh", 0.0)) or 0.0)
+            day_energy_wh = float(power.get("energy_wh", data.get("energy_wh", 0.0)) or 0.0)
+            energy_wh += day_energy_wh
             samples += int(power.get("samples", 0) or 0)
             updated_ts = str(power.get("updated") or "")
             if updated_ts >= latest_power_ts and int(power.get("samples", 0) or 0) > 0:
                 latest_power_ts = updated_ts
                 current_w = float(power.get("current_w", 0.0) or 0.0)
+            day_bird = [e for e in day_allowed if e.get("state") in BIRD_CALL_STATE_SET]
+            day_flap = [e for e in day_allowed if e.get("state") == "flap"]
+            day_confs = [
+                e["confidence"] for e in day_bird if isinstance(e.get("confidence"), (int, float))
+            ]
+            day_durations = [
+                e.get("duration_s", 0.0)
+                for e in day_bird
+                if isinstance(e.get("duration_s"), (int, float))
+            ]
+            daily.append(
+                {
+                    "date": day,
+                    "calls": len(day_bird),
+                    "other_bird_count": len(day_other_bird),
+                    "flap_count": len(day_flap),
+                    "other_count": day_other_raw,
+                    "energy_wh": round(day_energy_wh, 3),
+                    "cost_cny": round(day_energy_wh / 1000.0 * price, 6),
+                    "total_bird_duration_s": round(sum(day_durations), 1),
+                    "avg_duration_s": (
+                        round(sum(day_durations) / len(day_durations), 2) if day_durations else None
+                    ),
+                    "avg_confidence": (
+                        round(sum(day_confs) / len(day_confs), 2) if day_confs else None
+                    ),
+                }
+            )
 
         bird_events = [e for e in events if e.get("state") in BIRD_CALL_STATE_SET]
         flap_events = [e for e in events if e.get("state") == "flap"]
@@ -308,6 +347,7 @@ class DailyStatsStore:
                 for t, c in type_counts.most_common()
             ],
             "hourly": hourly,
+            "daily": daily,
             "avg_confidence": round(sum(confs) / len(confs), 2) if confs else None,
             "avg_duration_s": round(sum(durations) / len(durations), 2) if durations else None,
             "total_bird_duration_s": round(sum(durations), 1),

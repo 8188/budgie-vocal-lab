@@ -48,6 +48,28 @@ def decode_wav(data: bytes, target_sr: int = ANALYSIS_SR) -> tuple[np.ndarray, i
     return resample(to_mono_float(raw, channels, width), sr, target_sr), target_sr
 
 
+def decode_pcm16(
+    raw: bytes, sr: int, channels: int, target_sr: int = ANALYSIS_SR
+) -> tuple[np.ndarray, int]:
+    x = np.frombuffer(raw[: len(raw) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
+    if channels > 1:
+        x = x[: len(x) // channels * channels].reshape(-1, channels).mean(axis=1)
+    else:
+        x = x.reshape(-1)
+    if x.size == 0:
+        return x.astype(np.float32), int(target_sr)
+    return resample(x, sr, target_sr), target_sr
+
+
 def load_wav(path: str, target_sr: int = ANALYSIS_SR) -> tuple[np.ndarray, int]:
     with open(path, "rb") as f:
         return decode_wav(f.read(), target_sr)
+
+
+def load_audio(path: str, target_sr: int = ANALYSIS_SR) -> tuple[np.ndarray, int]:
+    if path.lower().endswith(".flac"):
+        from audio_storage import read_sndfile_pcm16
+
+        raw, sr, channels = read_sndfile_pcm16(path)
+        return decode_pcm16(raw, sr, channels, target_sr)
+    return load_wav(path, target_sr)

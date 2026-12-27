@@ -5,7 +5,7 @@
 不构成对叫声真实含义的翻译。
 """
 
-from .audio import ANALYSIS_SR, decode_wav, load_wav
+from .audio import ANALYSIS_SR, decode_wav, load_audio, load_wav
 from .features import extract_features
 from .segment import Segment, SegmentParams, segment
 from .service import analyze_recording, analyze_wav_bytes
@@ -18,6 +18,7 @@ __all__ = [
     "analyze_wav_bytes",
     "decode_wav",
     "extract_features",
+    "load_audio",
     "load_wav",
     "segment",
 ]

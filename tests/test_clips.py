@@ -5,11 +5,20 @@ import wave
 from datetime import datetime
 
 import pytest
+import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "backend"))
 
-from clips import ClipStore, slice_clip_pcm  # noqa: E402
+from clips import (  # noqa: E402
+    RECORDING_SR,
+    ClipStore,
+    clip_mime_type,
+    resample_pcm16,
+    slice_clip_pcm,
+)
+from audio_storage import libsndfile_available  # noqa: E402
+from analysis import load_audio  # noqa: E402
 from analysis.prelabel import build_prelabel  # noqa: E402
 
 SR = 44100
@@ -50,6 +59,24 @@ def test_slice_clip_length_between_1_and_3_seconds():
     assert slice_clip_pcm(b"", SR, 1.0) is None
 
 
+def test_resample_pcm16_halves_sample_rate_and_preserves_level():
+    pcm = pcm_of(1.0, value=1000)
+    out, sr = resample_pcm16(pcm, 44100)
+    assert sr == RECORDING_SR == 22050
+    frames = len(out) // 2
+    assert frames == 22050
+    mid = int.from_bytes(out[(frames // 2) * 2 : (frames // 2) * 2 + 2], "little", signed=True)
+    assert abs(mid - 1000) <= 1
+    same, same_sr = resample_pcm16(pcm, 16000)
+    assert same == pcm and same_sr == 16000
+
+
+def test_clip_mime_type():
+    assert clip_mime_type("a.flac") == "audio/flac"
+    assert clip_mime_type("a.FLAC") == "audio/flac"
+    assert clip_mime_type("a.wav") == "audio/wav"
+
+
 def test_clip_store_saves_bird_clips_and_reports_bytes(tmp_path):
     store = ClipStore(str(tmp_path))
     now = datetime(2026, 12, 25, 14, 3, 5)
@@ -57,14 +84,23 @@ def test_clip_store_saves_bird_clips_and_reports_bytes(tmp_path):
     assert clip is not None
     assert clip["state"] == "chatter"
     assert clip["duration_s"] == 1.5
+    assert clip["sample_rate"] == RECORDING_SR
     assert clip["ts"] == "2026-12-25T14:03:05"
     path = tmp_path / clip["file"]
     assert path.exists()
-    with wave.open(str(path), "rb") as w:
-        assert w.getnchannels() == 1
-        assert w.getsampwidth() == 2
-        assert w.getframerate() == SR
-        assert abs(w.getnframes() / SR - 1.5) < 0.01
+    if libsndfile_available():
+        assert clip["file"].endswith(".flac")
+        assert clip["format"] == "flac"
+        assert path.read_bytes()[:4] == b"fLaC"
+        assert path.stat().st_size < int(1.5 * RECORDING_SR) * 2
+    else:
+        assert clip["file"].endswith(".wav")
+        assert clip["format"] == "wav"
+        with wave.open(str(path), "rb") as w:
+            assert w.getnchannels() == 1
+            assert w.getsampwidth() == 2
+            assert w.getframerate() == RECORDING_SR
+            assert abs(w.getnframes() / RECORDING_SR - 1.5) < 0.01
 
     assert store.save_pcm16(pcm_of(1.5), SR, make_event("other"), now=now) is None
     assert store.save_pcm16(pcm_of(1.5), SR, make_event("calm"), now=now) is None
@@ -87,18 +123,29 @@ def test_clip_store_saves_bird_clips_and_reports_bytes(tmp_path):
     assert index["clips"][0]["id"] == clip["id"]
 
 
+def test_load_audio_reads_saved_clip(tmp_path):
+    store = ClipStore(str(tmp_path))
+    clip = store.save_pcm16(pcm_of(1.5), SR, make_event(), now=datetime(2026, 12, 25, 14, 3, 5))
+    assert clip is not None
+    x, sr = load_audio(str(tmp_path / clip["file"]))
+    assert sr == 22050
+    assert x.ndim == 1 and x.dtype == np.float32
+    assert abs(x.size / sr - 1.5) < 0.02
+    assert np.isfinite(x).all()
+
+
 def test_clip_store_does_not_auto_delete(tmp_path):
     store = ClipStore(str(tmp_path))
-    ids = []
+    saved = []
     for i in range(6):
         clip = store.save_pcm16(
             pcm_of(1.0, 1200 + i), SR, make_event(), now=datetime(2026, 12, 25, 14, 0, i)
         )
-        ids.append(clip["id"])
+        saved.append(clip)
     summary = store.summary()
     assert summary["count"] == 6
-    assert [c["id"] for c in summary["clips"]] == list(reversed(ids))
-    assert all((tmp_path / f"{cid}.wav").exists() for cid in ids)
+    assert [c["id"] for c in summary["clips"]] == [c["id"] for c in reversed(saved)]
+    assert all((tmp_path / c["file"]).exists() for c in saved)
     assert "max_clips" not in summary and "max_bytes" not in summary
 
 
@@ -227,3 +274,125 @@ def test_prelabel_marks_dispersed_probability_as_uncertain(tmp_path):
     assert clip["manual_label_source"] is None
     assert clip["prelabel_uncertain"] is True
     assert clip["note"] is None
+
+
+def test_slice_clip_uses_detected_segments_instead_of_tail_silence():
+    seconds = 7.0
+    block = SR // 10
+    frames = int(seconds * SR)
+    arr = np.zeros(frames, dtype="<i2")
+    for i in range(frames):
+        arr[i] = (i // block) * 100
+    buf = arr.tobytes()
+
+    clip = slice_clip_pcm(buf, SR, 6.0, segments=[{"type": "noisy", "start_ms": 200, "end_ms": 500}])
+    assert clip is not None
+    assert abs(len(clip) / 2 / SR - 1.0) < 0.03
+    first_block = int.from_bytes(clip[:2], "little", signed=True) // 100
+    last_block = int.from_bytes(clip[-2:], "little", signed=True) // 100
+    assert 8 <= first_block <= 11
+    assert last_block <= 22
+
+    fallback = slice_clip_pcm(buf, SR, 3.0, segments=[{"type": "other", "start_ms": 100, "end_ms": 400}])
+    assert fallback is not None
+    assert int.from_bytes(fallback[:2], "little", signed=True) // 100 == 40
+
+
+def test_prelabel_uncertain_note_asks_for_confirmation():
+    summary = {
+        "state": "contact",
+        "state_confidence": 0.6,
+        "scores": {"contact": 0.50, "begging": 0.48, "other": 0.05},
+    }
+    pre = build_prelabel(summary, _crisp_event({}, 0.6)["result"]["segments"])
+    assert pre["prelabel_uncertain"] is True
+    assert pre["prelabel_note"].startswith("待确认：疑似虎皮鹦鹉")
+    assert "建议人工确认" in pre["prelabel_note"]
+
+
+def test_clip_store_rejects_empty_or_corrupt_audio_files(tmp_path, monkeypatch):
+    import clips as clips_mod
+
+    monkeypatch.setattr(clips_mod, "libsndfile_available", lambda: False)
+    store = ClipStore(str(tmp_path))
+    clip = store.save_pcm16(pcm_of(1.2), SR, make_event(), now=datetime(2026, 12, 27, 10, 0, 0))
+    assert clip is not None
+    (tmp_path / clip["file"]).write_bytes(b"")
+    reloaded = ClipStore(str(tmp_path))
+    assert reloaded.summary(limit=0)["count"] == 0
+    assert reloaded.get(clip["id"]) is None
+
+    corrupt_dir = tmp_path / "corrupt"
+    corrupt_dir.mkdir()
+    monkeypatch.setattr(clips_mod, "libsndfile_available", lambda: True)
+
+    def empty_write(path, pcm, sr):
+        open(path, "wb").close()
+
+    monkeypatch.setattr(clips_mod, "write_flac", empty_write)
+    corrupt_store = ClipStore(str(corrupt_dir))
+    with pytest.raises(OSError):
+        corrupt_store.save_pcm16(pcm_of(1.2), SR, make_event(), now=datetime(2026, 12, 27, 10, 0, 1))
+    assert ClipStore(str(corrupt_dir)).summary(limit=0)["count"] == 0
+
+
+def test_prelabel_rejects_budgie_auto_label_without_full_band_support(tmp_path):
+    event = _crisp_event({"contact": 0.88, "other": 0.05}, confidence=0.8)
+    event["result"]["segments"][0]["full_band_features"] = {
+        "dominant_hz": 450.0,
+        "flatness": 0.012,
+        "harmonicity": 0.88,
+        "fm_span_ratio": 0.2,
+        "bird_band_ratio": 0.03,
+        "low_band_ratio": 0.95,
+        "vhigh_ratio": 0.0,
+    }
+    store = ClipStore(str(tmp_path))
+    clip = store.save_pcm16(pcm_of(1.2), SR, event, now=datetime(2026, 12, 27, 10, 6, 0))
+    assert clip is not None
+    assert clip["manual_label"] is None
+    assert clip["manual_label_source"] is None
+    assert clip["prelabel_uncertain"] is True
+    assert clip["prelabel_note"].startswith("待确认：疑似虎皮鹦鹉")
+    assert "原始全频段支持不足" in clip["prelabel_note"]
+
+
+def test_prelabel_never_auto_labels_not_bird():
+    event = _crisp_event({"other": 0.92, "contact": 0.02}, confidence=0.85)
+    event["result"]["summary"]["state"] = "other"
+    event["result"]["segments"][0]["features"].update(
+        dominant_hz=800,
+        flatness=0.35,
+        harmonicity=0.9,
+        fm_span_ratio=0.5,
+        bird_band_ratio=0.05,
+        vhigh_ratio=0.0,
+    )
+    pre = build_prelabel(
+        event["result"]["summary"],
+        event["result"]["segments"],
+        None,
+    )
+    assert pre["prelabel_label"] == "not_bird"
+    assert pre["prelabel_confidence"] >= 0.82
+    assert pre["prelabel_uncertain"] is True
+    assert pre["prelabel_note"].startswith("待确认：预标注为非鸟叫")
+
+
+def test_prelabel_does_not_auto_label_borderline_similarity(tmp_path):
+    event = _crisp_event({"contact": 0.88, "other": 0.05}, confidence=0.8)
+    event["result"]["segments"][0]["features"].update(
+        dominant_hz=3800,
+        flatness=0.20,
+        harmonicity=0.50,
+        fm_span_ratio=0.15,
+        bird_band_ratio=0.75,
+    )
+    store = ClipStore(str(tmp_path))
+    clip = store.save_pcm16(pcm_of(1.2), SR, event, now=datetime(2026, 12, 27, 10, 5, 0))
+    assert clip is not None
+    assert clip["manual_label"] is None
+    assert clip["manual_label_source"] is None
+    assert clip["prelabel_uncertain"] is True
+    assert clip["prelabel_note"].startswith("待确认：疑似虎皮鹦鹉")
+    assert "相似度一般" in clip["prelabel_note"]

@@ -120,6 +120,21 @@ def _bird_spectrum(f: dict) -> bool:
     return main_band or mixed_band
 
 
+def _chirp_spectrum_plausible(f: dict) -> bool:
+    """高通瞬态检测结果也要通过声学合理性检查，避免人声、撞击的低频段仅因重叠就被放行。"""
+    dom = f.get("dominant_hz", 0.0)
+    flat = f.get("flatness", 1.0)
+    harm = f.get("harmonicity", 0.0)
+    fm = f.get("fm_span_ratio", 0.0)
+    vhigh = f.get("vhigh_ratio", 0.0)
+    if dom < 1800 or flat > 0.30 or fm < 0.05 or vhigh > 0.16:
+        return False
+    if f.get("bird_band_ratio", 0.0) >= 0.55 or f.get("low_band_ratio", 1.0) <= 0.45:
+        return True
+    # 持续低频嗡声/人声背景下，主频仍明显在高频、谐波和调频清晰的短叫
+    return dom >= 3000 and harm >= 0.75 and fm >= 0.25
+
+
 def crisp_call_similarity(f: dict) -> float:
     """与“一声清脆虎皮叫”的典型特征模板比较，返回 0~1 相似度；用于预标注置信度，不单独放行。"""
     dom = f.get("dominant_hz", 0.0)
@@ -195,9 +210,27 @@ def _is_begging_like(f: dict) -> bool:
     )
 
 
-def segment_flags(f: dict, element_type: str) -> dict:
+FULL_BAND_SUPPORT_DOMINANT_HZ = 1500.0
+
+
+def full_band_supports_bird(feat: dict, orig_feat: dict) -> bool:
+    """高通合成段需有原始全频段支持，避免低频人声/嗡声的高频残留被当成鸟叫。"""
+    if float(orig_feat.get("dominant_hz", 0.0)) >= FULL_BAND_SUPPORT_DOMINANT_HZ:
+        return True
+    return (
+        float(feat.get("flatness", 0.0)) >= 0.06
+        and float(feat.get("fm_span_ratio", 0.0)) >= 0.45
+        and float(orig_feat.get("flatness", 0.0)) >= 0.035
+        and float(feat.get("harmonicity", 0.0)) <= 0.62
+    )
+
+
+def segment_flags(f: dict, element_type: str, chirp_like: bool = False) -> dict:
     cluck_like = element_type != "other" and _is_cluck_like(f)
-    bird_like = element_type != "other" and (_bird_spectrum(f) or cluck_like)
+    # 高通瞬态鸣叫检测用于找回被背景声压住的短促音节，但若片段本身是低频人声/撞击，
+    # 不能仅凭时间重叠或 chirp_like 强行判成鸟叫。
+    chirp_ok = bool(chirp_like) and element_type != "other" and _chirp_spectrum_plausible(f)
+    bird_like = element_type != "other" and (_bird_spectrum(f) or chirp_ok)
     if not bird_like:
         return {
             "bird_like": False,
@@ -205,13 +238,15 @@ def segment_flags(f: dict, element_type: str) -> dict:
             "begging_like": False,
             "alarm_like": False,
             "cluck_like": False,
+            "chirp_like": False,
         }
     return {
         "bird_like": True,
-        "contact_like": _is_contact_like(f) or cluck_like,
+        "contact_like": _is_contact_like(f) or cluck_like or (chirp_ok and element_type != "alarm"),
         "begging_like": _is_begging_like(f),
         "alarm_like": element_type == "alarm",
         "cluck_like": cluck_like,
+        "chirp_like": chirp_ok,
     }
 
 
@@ -230,14 +265,23 @@ def score_states(segments: list[dict], window_s: float) -> dict:
             "scores": {"alarm": 0.0, "begging": 0.0, "contact": 0.0, "chatter": 0.0, "other": 0.0, "calm": 0.9},
             "winning": "calm",
         }
-    # 包络尾部/背景里的弱片段不参与主判定，避免安静录音被背景片段稀释
-    significant = [s for s in segments if s["features"].get("rel_db", 0.0) >= -18.0]
+    # 包络尾部/背景里的弱片段不参与主判定，避免安静录音被背景片段稀释；
+    # 但高通检测到的鸟叫即使被大声背景压住也必须保留。
+    significant = [
+        s
+        for s in segments
+        if s["features"].get("rel_db", 0.0) >= -18.0 or s.get("flags", {}).get("chirp_like")
+    ]
     segments = significant or segments
     n = len(segments)
 
     others = [s for s in segments if not _segment_is_bird(s)]
     birds = [s for s in segments if _segment_is_bird(s)]
+    chirp_present = any(s.get("flags", {}).get("chirp_like") for s in segments)
     other_frac = len(others) / n
+    if chirp_present:
+        # 夹杂鸟叫时按鸟叫统计，背景人声/视频声不能把整体拉回“其他声音”
+        other_frac *= 0.25
     nb = len(birds)
 
     scores = {"alarm": 0.0, "begging": 0.0, "contact": 0.0, "chatter": 0.0, "other": 0.0, "calm": 0.0}

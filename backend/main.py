@@ -13,16 +13,25 @@ import tornado.websocket
 from tornado.ioloop import PeriodicCallback
 from tornado.web import RequestHandler
 
-from analysis import analyze_recording, analyze_wav_bytes, load_wav
-from audio_io import MIC_SAMPLE_RATE, decode_for_playback, mic_hub, player
-from clips import CLIP_LABELS, ClipStore
+from analysis import analyze_recording, analyze_wav_bytes, load_audio
+from audio_io import (
+    MIC_SAMPLE_RATE,
+    TALK_SAMPLE_RATE,
+    decode_for_playback,
+    mic_hub,
+    player,
+    talkback_hub,
+)
+from clips import CLIP_LABELS, ClipStore, clip_mime_type
 from stats import DEFAULT_PRICE_PER_KWH, DailyStatsStore, PowerMonitor
+from system_monitor import ServerHealthTracker, SystemMonitor
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOUND_DIR = os.path.join(BASE_DIR, "resources", "sounds")
 TEACH_DIR = os.path.join(BASE_DIR, "resources", "teach")
 STATS_DIR = os.path.join(BASE_DIR, "data", "stats")
 CLIP_DIR = os.path.join(BASE_DIR, "data", "clips")
+SERVER_HEALTH_PATH = os.path.join(BASE_DIR, "data", "server_health.json")
 SOUND_ID_RE = re.compile(r"^[0-9A-Za-z_\-]+$")
 MAX_UPLOAD_BYTES = 40 * 1024 * 1024
 
@@ -60,6 +69,8 @@ TEACH_CATALOG = [
 stats_store = DailyStatsStore(STATS_DIR)
 power_monitor = PowerMonitor(stats_store, player)
 clip_store = ClipStore(CLIP_DIR)
+system_monitor = SystemMonitor()
+server_health = ServerHealthTracker(SERVER_HEALTH_PATH)
 
 
 def dir_bytes(path: str, suffix: str = ".wav") -> int:
@@ -176,6 +187,8 @@ class PlayHandler(RequestHandler):
             return write_json(self, {"error": "请求格式错误"}, 400)
         if not isinstance(payload, dict):
             return write_json(self, {"error": "请求格式错误"}, 400)
+        if talkback_hub.is_active():
+            return write_json(self, {"error": "正在语音对讲，请先结束对讲再播放"}, 409)
         sound_id = str(payload.get("sound_id", ""))
         loop = bool(payload.get("loop", False))
         path = sound_path(sound_id)
@@ -215,7 +228,14 @@ class StatusHandler(RequestHandler):
         self.set_header("Access-Control-Allow-Origin", "*")
 
     async def get(self):
-        write_json(self, {**player.status(), "mic": mic_hub.status()})
+        write_json(
+            self,
+            {
+                **player.status(),
+                "mic": mic_hub.status(),
+                "talkback": talkback_hub.status(),
+            },
+        )
 
 
 class AnalyzeHandler(RequestHandler):
@@ -229,13 +249,20 @@ class AnalyzeHandler(RequestHandler):
         self.finish()
 
     async def get(self):
-        sound_id = self.get_query_argument("sound_id", "")
-        path = sound_path(sound_id) if sound_id else None
-        if path is None or not os.path.exists(path):
-            return write_json(self, {"error": "未找到指定的声音文件"}, 404)
+        clip_id = self.get_query_argument("clip_id", "")
+        if clip_id:
+            found = clip_store.get(clip_id)
+            if found is None:
+                return write_json(self, {"error": "未找到指定的录音片段"}, 404)
+            _, path = found
+        else:
+            sound_id = self.get_query_argument("sound_id", "")
+            path = sound_path(sound_id) if sound_id else None
+            if path is None or not os.path.exists(path):
+                return write_json(self, {"error": "未找到指定的声音文件"}, 404)
         loop = asyncio.get_running_loop()
         try:
-            x, sr = await loop.run_in_executor(None, load_wav, path)
+            x, sr = await loop.run_in_executor(None, load_audio, path)
             result = await loop.run_in_executor(None, analyze_recording, x, sr)
         except Exception as e:
             return write_json(self, {"error": f"分析失败: {e}"}, 500)
@@ -310,6 +337,73 @@ class MicWebSocket(tornado.websocket.WebSocketHandler):
     def on_close(self):
         self._closed = True
         mic_hub.remove_client(self)
+
+
+class TalkWebSocket(tornado.websocket.WebSocketHandler):
+    """浏览器麦克风 PCM（16kHz 单声道 int16）→ 树莓派扬声器。"""
+
+    def check_origin(self, origin):
+        return True
+
+    async def open(self):
+        self._closed = False
+        self._acquired = False
+        self._loop = tornado.ioloop.IOLoop.current()
+        loop = asyncio.get_running_loop()
+        ok, err = await loop.run_in_executor(None, talkback_hub.acquire, self)
+        if not ok:
+            self._send_json({"kind": "error", "message": err or "无法启动对讲"})
+            try:
+                self.close()
+            except Exception:
+                pass
+            return
+        self._acquired = True
+        mic_hub.set_talkback_active(True)
+        self._send_json(
+            {"kind": "hello", "sample_rate": TALK_SAMPLE_RATE, "channels": 1}
+        )
+
+    def _send_json(self, payload: dict):
+        try:
+            self.write_message(json.dumps(payload, ensure_ascii=False))
+        except tornado.websocket.WebSocketClosedError:
+            self._closed = True
+
+    def on_message(self, message):
+        if self._closed or not self._acquired:
+            return
+        if isinstance(message, (bytes, bytearray)):
+            if len(message) <= 32768:
+                talkback_hub.push(self, bytes(message))
+
+    def on_close(self):
+        self._closed = True
+        if not self._acquired:
+            return
+        self._acquired = False
+        try:
+            talkback_hub.release(self)
+        except Exception:
+            pass
+        mic_hub.set_talkback_active(False)
+        # 给扬声器尾音一点衰减时间，避免对讲结束时把回声录进统计
+        mic_hub.pause_for(0.4)
+
+
+class SystemHandler(RequestHandler):
+    def set_default_headers(self):
+        self.set_header("Access-Control-Allow-Origin", "*")
+
+    async def get(self):
+        try:
+            payload = await asyncio.get_running_loop().run_in_executor(
+                None, system_monitor.snapshot
+            )
+            payload["server_health"] = server_health.status()
+        except Exception as e:
+            return write_json(self, {"error": f"读取系统状态失败: {e}"}, 500)
+        write_json(self, payload)
 
 
 class StatsHandler(RequestHandler):
@@ -493,7 +587,7 @@ class ClipAudioHandler(RequestHandler):
             return write_json(self, {"error": "未找到指定的录音片段"}, 404)
         _, path = found
         try:
-            self.set_header("Content-Type", "audio/wav")
+            self.set_header("Content-Type", clip_mime_type(path))
             self.set_header("Cache-Control", "no-store")
             async with aiofiles.open(path, "rb") as f:
                 content = await f.read()
@@ -580,6 +674,7 @@ def make_app():
             (r"/api/status", StatusHandler),
             (r"/api/analyze", AnalyzeHandler),
             (r"/api/stats", StatsHandler),
+            (r"/api/system", SystemHandler),
             (r"/api/clips", ClipsHandler),
             (r"/api/clips/audio", ClipAudioHandler),
             (r"/api/clips/mark", ClipMarkHandler),
@@ -587,6 +682,7 @@ def make_app():
             (r"/api/clips/delete", ClipsDeleteHandler),
             (r"/api/monitor/pause", MonitorPauseHandler),
             (r"/ws/mic", MicWebSocket),
+            (r"/ws/talk", TalkWebSocket),
             (r"/js/(.*)", tornado.web.StaticFileHandler, {"path": os.path.join(frontend_dir, "js")}),
             (r"/css/(.*)", tornado.web.StaticFileHandler, {"path": os.path.join(frontend_dir, "css")}),
             (r"/resources/(.*)", tornado.web.StaticFileHandler, {"path": resources_dir}),
@@ -604,6 +700,7 @@ async def init_app():
     )
     mic_hub.start()
     PeriodicCallback(mic_hub.ensure_started, 5000).start()
+    system_monitor.prime()
     power_monitor.sample()
     PeriodicCallback(power_monitor.sample, 10000).start()
     print("Server running on http://0.0.0.0:8888")

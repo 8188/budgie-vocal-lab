@@ -760,6 +760,45 @@ body::before {
     color: var(--text-faint);
 }
 
+.btn.talk-btn {
+    height: 34px;
+    padding: 0 12px;
+    color: #99f6e4;
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+    font-size: 12.5px;
+}
+
+.btn.talk-btn:hover {
+    color: #ccfbf1;
+    background: rgba(45, 212, 191, 0.22);
+    border-color: rgba(45, 212, 191, 0.55);
+}
+
+.btn.talk-btn.talking {
+    color: #fecaca;
+    border-color: rgba(248, 113, 113, 0.5);
+    background: var(--danger-soft);
+}
+
+.btn.talk-btn.talking:hover {
+    color: #fee2e2;
+    background: rgba(248, 113, 113, 0.26);
+    border-color: rgba(248, 113, 113, 0.65);
+}
+
+.talk-hint {
+    margin-top: 4px;
+}
+
+.talk-hint.warn {
+    color: var(--amber);
+}
+
+.talk-hint.talking {
+    color: #fca5a5;
+}
+
 .live-feed-wrap {
     margin-top: 10px;
     padding-top: 9px;
@@ -1106,6 +1145,50 @@ body::before {
     text-align: right;
 }
 
+.stats-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 4px;
+    margin-top: 2px;
+    border-radius: 11px;
+    border: 1px solid var(--border);
+    background: rgba(2, 6, 23, 0.45);
+}
+
+.stats-tab {
+    flex: 1 1 auto;
+    min-width: 70px;
+    height: 30px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.18s, color 0.18s, box-shadow 0.18s;
+}
+
+.stats-tab:hover {
+    color: var(--text);
+    background: rgba(148, 163, 184, 0.08);
+}
+
+.stats-tab.active {
+    color: #99f6e4;
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+
+.stats-tab:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+
 .stats-body {
     display: flex;
     flex-direction: column;
@@ -1320,6 +1403,362 @@ body::before {
     color: var(--text-faint);
 }
 
+.stats-sub {
+    margin: 0 0 8px;
+    font-size: 11px;
+    color: var(--text-faint);
+}
+
+/* ---------- 每日走势折线图 ---------- */
+
+.trend-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.trend-card {
+    min-width: 0;
+    padding: 10px 12px 8px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.48);
+}
+
+.trend-card-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+.trend-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.trend-total {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.trend-svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+}
+
+.trend-axis-text {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    fill: var(--text-faint);
+}
+
+.trend-empty-text {
+    font-family: var(--font-sans);
+    font-size: 11px;
+    fill: var(--text-faint);
+}
+
+/* ---------- 状态分布玫瑰图 ---------- */
+
+.rose-block {
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.48);
+}
+
+.rose-wrap {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(220px, 0.9fr);
+    align-items: center;
+    gap: 16px;
+}
+
+.rose-svg {
+    display: block;
+    width: 100%;
+    max-width: 440px;
+    height: auto;
+    margin: 0 auto;
+}
+
+.rose-legend {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+}
+
+.rose-legend-row {
+    display: grid;
+    grid-template-columns: 10px minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(148, 163, 184, 0.1);
+    background: rgba(15, 23, 42, 0.5);
+}
+
+.rose-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+}
+
+.rose-legend-label {
+    font-size: 12px;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.rose-legend-count {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.rose-legend-pct {
+    min-width: 44px;
+    text-align: right;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-faint);
+}
+
+/* ---------- 天气 ---------- */
+
+.weather-state {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.45);
+}
+
+.weather-card {
+    padding: 14px 16px;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    background:
+        linear-gradient(135deg, rgba(56, 189, 248, 0.1), rgba(45, 212, 191, 0.06) 45%, rgba(15, 23, 42, 0.55));
+}
+
+.weather-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.weather-place-name {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text);
+}
+
+.weather-place-sub {
+    margin-top: 2px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-faint);
+}
+
+.weather-warning {
+    margin: 8px 0 0;
+    padding: 7px 9px;
+    border-radius: 8px;
+    border: 1px solid rgba(251, 191, 36, 0.28);
+    background: rgba(251, 191, 36, 0.1);
+    color: #fde68a;
+    font-size: 11px;
+}
+
+.weather-main {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 14px;
+    margin: 12px 0 14px;
+}
+
+.weather-icon {
+    width: 62px;
+    height: 62px;
+    flex: none;
+}
+
+.weather-icon svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.weather-temp-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.weather-temp {
+    font-family: var(--font-mono);
+    font-size: 40px;
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: -0.02em;
+    color: var(--text);
+}
+
+.weather-cond {
+    font-size: 13px;
+    color: var(--text-muted);
+}
+
+.weather-hilo {
+    margin-left: auto;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.weather-hilo-item {
+    padding: 4px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: rgba(2, 6, 23, 0.45);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.weather-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.weather-metric {
+    min-width: 0;
+    padding: 9px 11px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: rgba(2, 6, 23, 0.45);
+}
+
+.weather-metric-label {
+    font-size: 10.5px;
+    color: var(--text-muted);
+}
+
+.weather-metric-value {
+    margin-top: 2px;
+    font-family: var(--font-mono);
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.weather-metric-sub {
+    margin-top: 2px;
+    font-size: 10px;
+    color: var(--text-faint);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* ---------- 树莓派系统状态 ---------- */
+
+.sys-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.sys-card {
+    min-width: 0;
+    padding: 11px 12px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.48);
+}
+
+.sys-label {
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.sys-value {
+    margin-top: 3px;
+    font-family: var(--font-mono);
+    font-size: 21px;
+    font-weight: 700;
+    line-height: 1.2;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sys-bar-track {
+    height: 6px;
+    margin-top: 8px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.15);
+    overflow: hidden;
+}
+
+.sys-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent);
+    transition: width 0.25s linear;
+}
+
+.sys-sub {
+    margin-top: 7px;
+    font-size: 10.5px;
+    line-height: 1.4;
+    color: var(--text-faint);
+    word-break: break-word;
+}
+
+.sys-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: rgba(2, 6, 23, 0.4);
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.sys-meta-item {
+    font-family: var(--font-mono);
+}
+
 /* ---------- 叫声录音 ---------- */
 
 .clips-tools {
@@ -1465,9 +1904,10 @@ body::before {
 .clip-card-top {
     grid-column: 1 / -1;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: flex-start;
-    gap: 6px;
+    gap: 5px 6px;
     min-width: 0;
 }
 
@@ -1551,6 +1991,17 @@ body::before {
     outline-offset: 1px;
 }
 
+.clip-analyze-btn {
+    color: #99f6e4;
+    border-color: rgba(45, 212, 191, 0.28);
+}
+
+.clip-analyze-btn:hover {
+    color: #ccfbf1;
+    border-color: var(--accent-line);
+    background: rgba(45, 212, 191, 0.12);
+}
+
 .clip-mark-group {
     grid-column: 1 / -1;
     display: flex;
@@ -1602,6 +2053,11 @@ body::before {
     border-color: #fca5a5;
     color: #3b0a0a;
     box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.35), 0 0 12px rgba(248, 113, 113, 0.24);
+}
+
+.clip-card.auto-labeled .mark-btn.active {
+    outline: 1px dashed currentColor;
+    outline-offset: 2px;
 }
 
 .clip-prelabel {
@@ -1792,6 +2248,14 @@ body::before {
         grid-template-columns: minmax(0, 1fr);
     }
 
+    .trend-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .sys-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
     .stat-tiles {
         grid-template-columns: repeat(3, minmax(0, 1fr));
     }
@@ -1890,6 +2354,55 @@ body::before {
 
     .monitor-controls {
         gap: 8px 10px;
+    }
+
+    .stats-tab {
+        min-width: 58px;
+        padding: 0 8px;
+    }
+
+    .trend-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .rose-wrap {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 10px;
+    }
+
+    .rose-svg {
+        max-width: 340px;
+    }
+
+    .weather-card {
+        padding: 12px;
+    }
+
+    .weather-icon {
+        width: 50px;
+        height: 50px;
+    }
+
+    .weather-temp {
+        font-size: 34px;
+    }
+
+    .weather-hilo {
+        margin-left: 0;
+        width: 100%;
+    }
+
+    .weather-metrics {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .sys-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+    }
+
+    .sys-value {
+        font-size: 19px;
     }
 
     .footer-mascot {

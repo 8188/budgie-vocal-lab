@@ -1,7 +1,7 @@
 import json
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "backend"))
@@ -114,6 +114,15 @@ def test_calm_is_not_counted_as_bird_call(tmp_path):
     assert all(ev["state"] != "calm" for ev in summary["recent"])
 
 
+def test_range_summary_defaults_to_last_seven_days(tmp_path):
+    store = DailyStatsStore(str(tmp_path))
+    summary = store.range_summary()
+    today = datetime.now().date()
+    assert summary["range_days"] == 7
+    assert summary["end"] == today.isoformat()
+    assert summary["start"] == (today - timedelta(days=6)).isoformat()
+
+
 def test_range_summary_aggregates_days_and_electricity_cost(tmp_path):
     store = DailyStatsStore(str(tmp_path))
     store.add_energy(7.5, 3.0, now=datetime(2026, 12, 24, 12, 0, 0))
@@ -140,6 +149,53 @@ def test_range_summary_aggregates_days_and_electricity_cost(tmp_path):
     filtered = store.daily_summary("2026-12-25")
     assert filtered["calls"] == 1
     assert abs(filtered["power"]["cost_cny"] - 0.0015) < 1e-6
+
+
+def test_range_summary_includes_daily_trend_series(tmp_path):
+    store = DailyStatsStore(str(tmp_path))
+    store.add_energy(7.5, 3.0, now=datetime(2026, 12, 24, 12, 0, 0))
+    store.add_energy(2.5, 3.1, now=datetime(2026, 12, 25, 12, 0, 0))
+    store.record_event(make_event("chatter", 0.8, start=0.0, end=2.0), now=datetime(2026, 12, 24, 9, 0, 0))
+    store.record_event(make_event("flap", 0.7, {}), now=datetime(2026, 12, 24, 10, 0, 0))
+    store.record_event(make_event("other", 0.5, {}), now=datetime(2026, 12, 24, 11, 0, 0))
+    ev = make_event("contact", 0.9, start=0.0, end=1.0)
+    ev["clip"] = {"id": "other_bird_1", "ts": "2026-12-25T10:00:00", "state": "contact"}
+    store.record_event(ev, now=datetime(2026, 12, 25, 10, 0, 0))
+    store.update_events_for_clips(
+        [{"id": "other_bird_1", "ts": "2026-12-25T10:00:00", "state": "contact"}],
+        excluded=True,
+        reason="other_bird",
+    )
+    store.record_event(make_event("alarm", 0.9, start=0.0, end=1.0), now=datetime(2026, 12, 25, 11, 0, 0))
+
+    summary = store.range_summary("2026-12-24", "2026-12-26", price_per_kwh=0.6)
+    daily = {row["date"]: row for row in summary["daily"]}
+    assert list(daily) == ["2026-12-24", "2026-12-25", "2026-12-26"]
+    assert daily["2026-12-24"]["calls"] == 1
+    assert daily["2026-12-24"]["flap_count"] == 1
+    assert daily["2026-12-24"]["other_count"] == 1
+    assert daily["2026-12-24"]["energy_wh"] == 7.5
+    assert abs(daily["2026-12-24"]["cost_cny"] - 0.0045) < 1e-6
+    assert daily["2026-12-24"]["total_bird_duration_s"] == 2.0
+    assert daily["2026-12-24"]["avg_duration_s"] == 2.0
+    assert daily["2026-12-24"]["avg_confidence"] == 0.8
+    assert daily["2026-12-25"]["calls"] == 1
+    assert daily["2026-12-25"]["other_bird_count"] == 1
+    assert daily["2026-12-25"]["flap_count"] == 0
+    assert daily["2026-12-25"]["other_count"] == 0
+    assert daily["2026-12-25"]["energy_wh"] == 2.5
+    assert daily["2026-12-26"] == {
+        "date": "2026-12-26",
+        "calls": 0,
+        "other_bird_count": 0,
+        "flap_count": 0,
+        "other_count": 0,
+        "energy_wh": 0.0,
+        "cost_cny": 0.0,
+        "total_bird_duration_s": 0.0,
+        "avg_duration_s": None,
+        "avg_confidence": None,
+    }
 
 
 def test_marking_not_bird_or_deleting_clip_excludes_stats_event(tmp_path):
