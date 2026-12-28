@@ -93,6 +93,26 @@ def extract_features(x: np.ndarray, sr: int, ref_peak_db: float | None = None) -
     else:
         fm_span_ratio = 0.0
 
+    # 逐帧频谱形态：真实鸟叫在发声帧里能量集中在移动的窄带主峰，撞击/人声/手机声更平坦或弥散
+    active = frame_energy > 0.1 * frame_energy.max() if frame_energy.size else np.array([], dtype=bool)
+    if active.any():
+        active_spec = spec_frames[active]
+        active_tot = active_spec.sum(axis=1) + eps
+        frame_p = active_spec + eps
+        frame_flat = np.exp(np.mean(np.log(frame_p), axis=1)) / np.mean(frame_p, axis=1)
+        frame_flat_p25 = float(np.percentile(frame_flat, 25))
+        frame_flat_med = float(np.median(frame_flat))
+        active_smooth = uniform_filter1d(active_spec, size=smooth_bins, axis=1, mode="nearest")
+        active_peak_hz = freqs_b[np.argmax(active_smooth, axis=1)]
+        conc_mask = (freqs_b[None, :] >= active_peak_hz[:, None] * 0.9) & (
+            freqs_b[None, :] <= active_peak_hz[:, None] * 1.1
+        )
+        frame_conc15 = float(np.mean((active_spec * conc_mask).sum(axis=1) / active_tot))
+    else:
+        frame_flat_p25 = 0.0
+        frame_flat_med = 0.0
+        frame_conc15 = 0.0
+
     # 频谱变化速度（复音/短语倾向）
     norm_frames = spec_frames / (spec_frames.sum(axis=1, keepdims=True) + eps)
     spectral_flux = float(np.abs(np.diff(norm_frames, axis=0)).sum(axis=1).mean()) if norm_frames.shape[0] > 1 else 0.0
@@ -147,6 +167,9 @@ def extract_features(x: np.ndarray, sr: int, ref_peak_db: float | None = None) -
         "peak_ratio": round(peak_ratio, 3),
         "harmonicity": round(_autocorr_harmonicity(x, sr), 3),
         "fm_span_ratio": round(fm_span_ratio, 3),
+        "frame_flat_p25": round(frame_flat_p25, 4),
+        "frame_flat_med": round(frame_flat_med, 4),
+        "frame_conc15": round(frame_conc15, 3),
         "spectral_flux": round(spectral_flux, 3),
         "rise_ratio": round(rise_ratio, 2),
         "am_depth_db": round(am_depth_db, 1),

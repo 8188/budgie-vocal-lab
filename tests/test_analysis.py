@@ -439,6 +439,97 @@ def test_full_band_support_rejects_low_frequency_harmonics_but_keeps_mixed_call(
     assert full_band_supports_bird(feat, mixed) is True
     # 原始全频段主频本来就在鸟叫频段，直接放行
     assert full_band_supports_bird(feat, {"dominant_hz": 2800.0, "flatness": 0.01}) is True
+    # 极轻/缺少频谱起伏的原始全频段不支持鸟叫
+    assert full_band_supports_bird(
+        feat, {"dominant_hz": 3122.0, "flatness": 0.2, "peak_db": -40.6, "spectral_flux": 0.47}
+    ) is False
+    assert full_band_supports_bird(
+        feat, {"dominant_hz": 3122.0, "flatness": 0.2, "peak_db": -25.0, "spectral_flux": 0.47}
+    ) is False
+    # 原始低频但过窄、频谱变化少的谐波人声同样不支持
+    assert full_band_supports_bird(
+        feat, {"dominant_hz": 517.0, "flatness": 0.044, "peak_db": -26.0, "spectral_flux": 0.9}
+    ) is False
+    # 高通段本身几乎没有频谱变化
+    assert full_band_supports_bird(
+        dict(feat, spectral_flux=0.5),
+        {"dominant_hz": 2800.0, "flatness": 0.01, "peak_db": -25.0, "spectral_flux": 0.9},
+    ) is False
+    # 高频稳态窄带音（如电子提示音）不算鸟叫
+    assert full_band_supports_bird(
+        {"dominant_hz": 5190.0, "flatness": 0.034, "harmonicity": 0.81, "fm_span_ratio": 0.03, "spectral_flux": 0.9},
+        {"dominant_hz": 5190.0, "flatness": 0.034, "peak_db": -28.0, "spectral_flux": 0.86},
+    ) is False
+
+
+def test_chirp_spectrum_rejects_quiet_static_or_out_of_band_calls():
+    # 337 附近持续颤音的极轻背景残留：频谱几乎不变且音量很低
+    quiet = {
+        "duration_ms": 290,
+        "dominant_hz": 3122,
+        "flatness": 0.209,
+        "harmonicity": 0.919,
+        "fm_span_ratio": 1.028,
+        "vhigh_ratio": 0.006,
+        "bird_band_ratio": 0.089,
+        "low_band_ratio": 0.904,
+        "spectral_flux": 0.49,
+        "rel_db": 5.0,
+        "onset_count": 2,
+        "am_depth_db": 6.7,
+        "am_rate_hz": 21.1,
+        "rise_ratio": 0.6,
+    }
+    etype, _, _ = classify_element(quiet)
+    flags = segment_flags(quiet, etype, chirp_like=True)
+    assert flags["bird_like"] is False and flags["chirp_like"] is False
+
+    # 5kHz 以上稳态窄带声不应走低频背景兜底规则
+    high_tone = {
+        "duration_ms": 73,
+        "dominant_hz": 5190,
+        "flatness": 0.033,
+        "harmonicity": 0.965,
+        "fm_span_ratio": 0.854,
+        "vhigh_ratio": 0.001,
+        "bird_band_ratio": 0.063,
+        "low_band_ratio": 0.936,
+        "spectral_flux": 0.758,
+        "rel_db": 1.1,
+        "onset_count": 1,
+        "am_depth_db": 4.3,
+        "am_rate_hz": 31.3,
+        "rise_ratio": 0.0,
+    }
+    etype, _, _ = classify_element(high_tone)
+    flags = segment_flags(high_tone, etype, chirp_like=True)
+    assert flags["bird_like"] is False and flags["chirp_like"] is False
+
+
+def test_wide_noisy_call_with_high_vhigh_is_kept_but_sharp_collision_rejected():
+    noisy_call = {
+        "duration_ms": 102,
+        "dominant_hz": 2821,
+        "flatness": 0.256,
+        "harmonicity": 0.33,
+        "fm_span_ratio": 0.684,
+        "vhigh_ratio": 0.195,
+        "bird_band_ratio": 0.878,
+        "low_band_ratio": 0.02,
+        "spectral_flux": 0.95,
+        "rel_db": 0.0,
+        "onset_count": 1,
+        "am_depth_db": 6.0,
+        "am_rate_hz": 12.0,
+        "rise_ratio": 0.2,
+    }
+    etype, _, _ = classify_element(noisy_call)
+    flags = segment_flags(noisy_call, etype, chirp_like=True)
+    assert flags["bird_like"] is True and flags["chirp_like"] is True
+
+    sharp = dict(noisy_call, dominant_hz=3058, flatness=0.17, harmonicity=0.77, vhigh_ratio=0.30, fm_span_ratio=0.20)
+    etype, _, _ = classify_element(sharp)
+    assert segment_flags(sharp, etype, chirp_like=True)["bird_like"] is False
 
 
 def test_low_frequency_tone_with_weak_high_residual_is_not_bird():

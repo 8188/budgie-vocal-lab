@@ -13,6 +13,7 @@ from analysis.audio import decode_wav
 from analysis.classify import RECORDABLE_STATES
 from analysis.service import LiveAnalyzer
 from clips import slice_clip_pcm
+from quiet_hours import in_quiet_hours, now_cn, quiet_period_key
 
 try:
     import pyaudio
@@ -164,10 +165,12 @@ class MicHub:
     on_chunk/on_error 可能在采集线程中被调用，on_detection 由主线程广播。
     """
 
-    def __init__(self):
+    def __init__(self, quiet_guard=None, now_fn=None):
         self._lock = threading.Lock()
         self._clients: set = set()
+        self._manual_clients: set = set()
         self._thread = None
+        self._run_event = None
         self._error = None
         self._running = False
         self._analyzer = LiveAnalyzer(sr=MIC_SAMPLE_RATE)
@@ -176,6 +179,9 @@ class MicHub:
         self._paused_until = 0.0
         self._talkback_active = False
         self._on_detection = None
+        self._quiet_guard = quiet_guard
+        self._now_fn = now_fn or now_cn
+        self._manual_override_key = None
 
     def status(self) -> dict:
         with self._lock:
@@ -186,6 +192,7 @@ class MicHub:
                 "sample_rate": MIC_SAMPLE_RATE,
                 "paused": time.monotonic() < self._paused_until,
                 "talkback": self._talkback_active,
+                "manual": bool(self._manual_clients),
             }
 
     def pause_for(self, seconds: float) -> None:
@@ -208,14 +215,22 @@ class MicHub:
         with self._lock:
             self._on_detection = handler
 
-    def add_client(self, client) -> None:
+    def add_client(self, client, manual: bool = False) -> None:
         with self._lock:
             self._clients.add(client)
-        self.start()
+            if manual:
+                self._manual_clients.add(client)
+                current = self._now_fn()
+                if self._quiet_guard is not None and self._quiet_guard(current):
+                    self._manual_override_key = quiet_period_key(current)
+            self._apply_schedule_locked()
 
     def remove_client(self, client) -> None:
         with self._lock:
             self._clients.discard(client)
+            self._manual_clients.discard(client)
+            if self._quiet_guard is not None:
+                self._apply_schedule_locked()
 
     def reset_analyzer(self) -> None:
         with self._analyzer_lock:
@@ -236,16 +251,49 @@ class MicHub:
             self._running = True
             self._ensure_thread_locked()
 
-    def ensure_started(self) -> None:
+    def ensure_started(self, now=None) -> None:
         with self._lock:
+            if self._quiet_guard is not None:
+                self._apply_schedule_locked(now)
+                return
             self._ensure_thread_locked()
 
-    def _ensure_thread_locked(self) -> None:
-        if self._running and (self._thread is None or not self._thread.is_alive()):
-            self._thread = threading.Thread(target=self._run, daemon=True)
-            self._thread.start()
+    def _apply_schedule_locked(self, now=None) -> None:
+        if self._quiet_guard is None:
+            self._running = True
+            self._ensure_thread_locked()
+            return
+        current = now or self._now_fn()
+        quiet = bool(self._quiet_guard(current))
+        if not quiet:
+            self._manual_override_key = None
+            self._running = True
+            self._ensure_thread_locked()
+            return
+        key = quiet_period_key(current)
+        if self._manual_clients and self._manual_override_key == key:
+            self._running = True
+            self._ensure_thread_locked()
+            return
+        self._running = False
+        if self._run_event is not None:
+            self._run_event.clear()
 
-    def _run(self) -> None:
+    def _ensure_thread_locked(self) -> None:
+        if not self._running:
+            return
+        if self._thread is not None and self._thread.is_alive():
+            if self._run_event is not None and self._run_event.is_set():
+                return
+            # 旧线程正在退出，等定时器下一次再拉起，避免同时打开两路麦克风
+            return
+        run_event = threading.Event()
+        run_event.set()
+        self._run_event = run_event
+        self._thread = threading.Thread(target=self._run, args=(run_event,), daemon=True)
+        self._thread.start()
+
+    def _run(self, run_event: threading.Event) -> None:
         stream = None
         try:
             pa = _get_pa()
@@ -261,13 +309,17 @@ class MicHub:
                 self._error = None
             # 丢弃刚打开设备时的启动瞬态，避免把爆音当成叫声
             for _ in range(12):
+                if not run_event.is_set():
+                    break
                 stream.read(CHUNK_FRAMES, exception_on_overflow=False)
             while True:
                 with self._lock:
-                    if not self._running:
+                    if not self._running or not run_event.is_set():
                         break
                     clients = list(self._clients)
                 data = stream.read(CHUNK_FRAMES, exception_on_overflow=False)
+                if not run_event.is_set():
+                    break
                 for client in clients:
                     try:
                         client.on_chunk(data)
@@ -335,6 +387,7 @@ class MicHub:
             with self._lock:
                 if self._thread is threading.current_thread():
                     self._thread = None
+                    self._run_event = None
 
 
 def _open_talk_output_stream():
@@ -494,5 +547,5 @@ class TalkbackHub:
 
 
 player = AudioPlayer()
-mic_hub = MicHub()
+mic_hub = MicHub(quiet_guard=in_quiet_hours, now_fn=now_cn)
 talkback_hub = TalkbackHub(player)

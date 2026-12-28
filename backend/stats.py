@@ -14,6 +14,23 @@ STATE_ORDER = ("alarm", "begging", "contact", "chatter", "calm")
 DEFAULT_PRICE_PER_KWH = 0.6
 POWER_NOTE = "树莓派 4B 没有硬件电量计，这里按 CPU 占用和扬声器播放状态估算，仅供参考。"
 COST_NOTE = "电费按填写的电价（元/千瓦时）估算，不包含峰谷电价差异。"
+SICHUAN_TIER_PRICES = (0.5224, 0.6224, 0.8224)
+
+
+def sichuan_price_reference(now: datetime | None = None) -> str:
+    """四川省居民阶梯电价参考，按当月是否为夏季（7–9月）给出档位。"""
+    now = now or datetime.now()
+    month = now.month
+    if month in (7, 8, 9):
+        season = "夏季（7–9月）"
+        tiers = "第一档 0–260 度 0.5224 元/kWh，第二档 261–460 度 0.6224 元/kWh，第三档 460 度以上 0.8224 元/kWh"
+    else:
+        season = "非夏季（1–6月、10–12月）"
+        tiers = "第一档 0–180 度 0.5224 元/kWh，第二档 181–280 度 0.6224 元/kWh，第三档 280 度以上 0.8224 元/kWh"
+    return (
+        f"四川省居民阶梯电价参考（{now.year}年{month}月，{season}，每月电量）：{tiers}；"
+        f"页面默认电价 {DEFAULT_PRICE_PER_KWH:.2f} 元/kWh，电费按填写电价估算，未自动套用阶梯。"
+    )
 
 
 def _empty_day(day: str) -> dict:
@@ -362,6 +379,7 @@ class DailyStatsStore:
                 "cost_cny": round(cost_cny, 6),
                 "note": POWER_NOTE,
                 "cost_note": COST_NOTE,
+                "price_reference": sichuan_price_reference(),
             },
             "available_days": available,
             "updated": latest_updated,

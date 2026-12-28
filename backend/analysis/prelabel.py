@@ -96,6 +96,7 @@ def build_prelabel(
         conf = 0.70 * min(1.0, flap_score / 0.85) + 0.30 * margin_norm
         if flap_score < 0.70:
             reasons.append(f"扑翅特征不够强（{flap_score:.2f}）")
+        reasons.append("扑翅/振翅与规律撞击声较难区分，需人工确认")
         detail = f"虎皮活动-扑翅/振翅（置信 {conf:.0%}，不计入鸟叫次数）"
     else:
         label = "not_bird"

@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 .pytest_cache/
 data/
+截图/
+open-local-mic.bat
+tools/

@@ -23,6 +23,9 @@
         lastTalkbackError: null,
         remoteTalkbackActive: false,
         activeTab: 'console',
+        quietNow: false,
+        quietWindow: '20:00–04:00',
+        quietInitialized: false,
     };
 
     const TALK_RATE = 16000;
@@ -343,11 +346,42 @@
         $('serverState').textContent = online ? '在线' : '离线';
     }
 
-    async function pollStatus() {
+    function applyQuietState(quietNow) {
+        if (!state.quietInitialized) {
+            state.quietNow = quietNow;
+            state.quietInitialized = true;
+            if (quietNow && monitor.active && !monitor.manual) stopMonitor();
+            return;
+        }
+        const prev = state.quietNow;
+        if (quietNow === prev) return;
+        state.quietNow = quietNow;
+        if (quietNow) {
+            if (monitor.active && !monitor.manual) {
+                stopMonitor();
+                toast(`已进入夜间静默时段（${state.quietWindow}），自动暂停监听`, 'info');
+            } else if (!monitor.active) {
+                setMonitorUI(false);
+            }
+        } else {
+            if (!monitor.active && !monitor.connecting) {
+                startMonitor({ manual: false });
+            } else {
+                setMonitorUI(monitor.active);
+            }
+            toast('已离开夜间静默时段，恢复自动监听', 'info');
+        }
+    }
+
+    async function pollStatus(initial = false) {
         try {
             const data = await api('/api/status');
             setServerChip(true);
             applyPlayerStatus(data);
+            if (data && data.quiet) {
+                if (data.quiet.window) state.quietWindow = data.quiet.window;
+                applyQuietState(Boolean(data.quiet.quiet_now));
+            }
         } catch (_) {
             setServerChip(false);
         }
@@ -480,6 +514,7 @@
         active: false,
         connecting: false,
         wantActive: false,
+        manual: false,
         audioBlocked: false,
         ws: null,
         ctx: null,
@@ -604,9 +639,12 @@
         btn.classList.toggle('active', active);
         btn.querySelector('.btn-text').textContent = active ? '停止监听' : '开始监听';
         const hint = $('scopeHint');
+        const quiet = !active && state.quietNow;
         if (!active) {
             hint.style.display = '';
-            hint.textContent = '点击「开始监听」实时接收树莓派麦克风声音';
+            hint.textContent = quiet
+                ? `夜间静默时段（${state.quietWindow}）默认不监听；点击「开始监听」可临时手动打开`
+                : '点击「开始监听」实时接收树莓派麦克风声音';
         } else if (monitor.audioBlocked) {
             hint.style.display = '';
             hint.textContent = '浏览器拦截了自动播放，点击页面任意处开启监听声音';
@@ -615,10 +653,14 @@
         }
         const chipMic = $('chipMic');
         chipMic.classList.toggle('on', active);
-        $('micState').textContent = active ? '监听中' : '未监听';
+        chipMic.classList.toggle('quiet', quiet);
+        $('micState').textContent = active ? '监听中' : (quiet ? '夜间静默' : '未监听');
+        const panel = $('monitorPanel');
+        if (panel) panel.classList.toggle('active', active);
         $('feedMeta').textContent = active
             ? ($('liveAnalyzeToggle').checked ? '监听中' : '识别已关闭')
-            : '等待开启';    }
+            : (quiet ? '夜间静默' : '等待开启');
+    }
 
     function markAudioRunning(ctx) {
         if (monitor.ctx !== ctx || ctx.state !== 'running') return;
@@ -681,6 +723,16 @@
         if (msg.kind === 'hello') {
             monitor.streamRate = msg.sample_rate || 44100;
             $('micRate').textContent = `${(monitor.streamRate / 1000).toFixed(1)} kHz`;
+            if (msg.quiet) {
+                if (msg.quiet.window) state.quietWindow = msg.quiet.window;
+                state.quietNow = Boolean(msg.quiet.quiet_now);
+                state.quietInitialized = true;
+                if (state.quietNow && !monitor.manual) {
+                    toast(`夜间静默时段（${state.quietWindow}）默认不监听`, 'info');
+                    stopMonitor();
+                    return;
+                }
+            }
         } else if (msg.kind === 'error') {
             toast(`麦克风不可用：${msg.message}`, 'error');
             stopMonitor();
@@ -691,7 +743,10 @@
 
     function stopMonitor(opts = {}) {
         const { keepWanted = false } = opts;
-        if (!keepWanted) monitor.wantActive = false;
+        if (!keepWanted) {
+            monitor.wantActive = false;
+            monitor.manual = false;
+        }
         monitor.active = false;
         monitor.connecting = false;
         monitor.audioBlocked = false;
@@ -720,7 +775,8 @@
         }, 3000);
     }
 
-    async function startMonitor() {
+    async function startMonitor(opts = {}) {
+        if (typeof opts.manual === 'boolean') monitor.manual = opts.manual;
         if (monitor.active || monitor.connecting) return;
         monitor.wantActive = true;
         monitor.connecting = true;
@@ -749,7 +805,8 @@
             resetLiveFeed();
 
             const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-            const ws = new WebSocket(`${proto}//${location.host}/ws/mic?analyze=1`);
+            const manualQuery = monitor.manual ? '&manual=1' : '';
+            const ws = new WebSocket(`${proto}//${location.host}/ws/mic?analyze=1${manualQuery}`);
             ws.binaryType = 'arraybuffer';
             monitor.ws = ws;
 
@@ -793,7 +850,7 @@
 
     $('monitorBtn').addEventListener('click', () => {
         if (monitor.active) stopMonitor();
-        else startMonitor();
+        else startMonitor({ manual: true });
     });
 
     $('volumeSlider').addEventListener('input', applyMonitorVolume);
@@ -1873,6 +1930,7 @@
         const notes = el('div', 'stats-notes');
         if (p.note) notes.appendChild(el('p', 'stats-note', p.note));
         if (p.cost_note) notes.appendChild(el('p', 'stats-note', p.cost_note));
+        if (p.price_reference) notes.appendChild(el('p', 'stats-note stats-note-reference', p.price_reference));
         notes.appendChild(el('p', 'stats-note', '「虎皮鹦鹉叫」只统计鸟叫（惊叫/乞食/联络/鸣叫），未标记的自动识别默认计入虎皮；标记为「其他鸟」的录音单列为其他鸟叫，不计入虎皮次数；标记为「非鸟叫」或删除后从统计中剔除；扑翅声单独记录，不计数也不计入叫声次数；安静片段与环境噪声归为其他声音，不计数也不保存录音。'));
         notes.appendChild(el('p', 'stats-note', '统计由树莓派麦克风常驻监听自动累计；只有在树莓派扬声器播放教说/样本或语音对讲期间暂停计数，浏览器回放录音不会暂停后台监听。'));
         body.appendChild(notes);
@@ -2581,6 +2639,9 @@
             }
             $('statsStart').value = data.start;
             $('statsEnd').value = data.end;
+            if (data.power && data.power.price_reference) {
+                $('priceInput').title = data.power.price_reference;
+            }
             setPresetActive(data.start, data.end, statsState.today);
             if (isDataStatsTab()) renderStatsPanel();
         } catch (err) {
@@ -2710,9 +2771,11 @@
     resizeCanvas();
     loadSounds();
     loadClips();
-    pollStatus();
+    pollStatus(true).then(() => {
+        setMonitorUI(monitor.active);
+        if (!state.quietNow) startMonitor({ manual: false });
+    });
     loadStats();
-    startMonitor();
     setInterval(() => {
         if (state.activeTab === 'stats' && isDataStatsTab()) loadStats();
         loadClips();

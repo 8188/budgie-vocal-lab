@@ -108,7 +108,7 @@ def _analyze_segments(x: np.ndarray, sr: int, params: SegmentParams) -> tuple[li
         orig_feat = extract_features(x[i0:i1].astype(np.float32), sr, None)
         etype, conf, reason = classify_element(feat)
         feat["type"] = etype
-        flags = segment_flags(feat, etype, chirp_like=True)
+        flags = segment_flags(feat, etype, chirp_like=True, synthetic=True)
         if not full_band_supports_bird(feat, orig_feat):
             flags = {k: False for k in flags}
         full_band = {
@@ -121,6 +121,8 @@ def _analyze_segments(x: np.ndarray, sr: int, params: SegmentParams) -> tuple[li
                 "bird_band_ratio",
                 "low_band_ratio",
                 "vhigh_ratio",
+                "spectral_flux",
+                "peak_db",
             )
             if k in orig_feat
         }

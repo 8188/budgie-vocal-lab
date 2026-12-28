@@ -97,6 +97,12 @@ def analyze_flap(x: np.ndarray, sr: int) -> dict:
     harm = f["harmonicity"]
     vhigh = f.get("vhigh_ratio", 0.0)
 
+    full = extract_features(x.astype(np.float32), sr)
+    broadband_context = (
+        float(full.get("flatness", 1.0)) >= 0.11
+        or float(full.get("dominant_hz", 0.0)) >= 800.0
+    )
+
     common = {
         "duration": 0.08 <= active_s <= 3.0,
         "rate": 8.0 <= rate_hz <= 45.0,
@@ -104,6 +110,7 @@ def analyze_flap(x: np.ndarray, sr: int) -> dict:
         "regular": cv <= 1.10,
         "contrast": peak_med >= 1.30,
         "depth": depth_db >= 4.0,
+        "broadband": broadband_context,
     }
     # 较长的持续扑动：扑动频率慢（8~13Hz）、起伏深、频谱偏宽带
     long_flutter = {
@@ -129,9 +136,24 @@ def analyze_flap(x: np.ndarray, sr: int) -> dict:
         "bird_band": f.get("bird_band_ratio", 0.0) >= 0.78,
         "vhigh": vhigh <= 0.16,
     }
+    # 高声/低音调背景下更粗糙、更快的扑动，谐波弱、频谱很宽，但节奏和起伏仍规律
+    noisy_flutter = {
+        **common,
+        "long_duration": active_s >= 0.45,
+        "strong_depth": depth_db >= 8.0,
+        "fast_rate": 13.0 <= rate_hz <= 45.0,
+        "regular": cv <= 0.80,
+        "clear_peaks": peak_med >= 1.80,
+        "noisy_flatness": 0.35 <= flat <= 0.75,
+        "low_harmonic": harm <= 0.40,
+        "dominant": 2400.0 <= dom <= 4500.0,
+        "bird_band": f.get("bird_band_ratio", 0.0) >= 0.70,
+        "vhigh": vhigh <= 0.22,
+    }
     is_long = all(long_flutter.values())
     is_short = all(short_flutter.values())
-    is_flap = is_long or is_short
+    is_noisy = all(noisy_flutter.values())
+    is_flap = is_long or is_short or is_noisy
 
     if is_flap:
         quality = (
@@ -150,6 +172,7 @@ def analyze_flap(x: np.ndarray, sr: int) -> dict:
         failed = sorted(
             {name for name, ok in long_flutter.items() if not ok}
             | {name for name, ok in short_flutter.items() if not ok}
+            | {name for name, ok in noisy_flutter.items() if not ok}
         )
         reason = f"不符合扑翅声特征（未通过：{', '.join(failed)}）"
 

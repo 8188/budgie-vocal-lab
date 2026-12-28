@@ -23,6 +23,7 @@ from audio_io import (
     talkback_hub,
 )
 from clips import CLIP_LABELS, ClipStore, clip_mime_type
+from quiet_hours import quiet_info
 from stats import DEFAULT_PRICE_PER_KWH, DailyStatsStore, PowerMonitor
 from system_monitor import ServerHealthTracker, SystemMonitor
 
@@ -234,6 +235,7 @@ class StatusHandler(RequestHandler):
                 **player.status(),
                 "mic": mic_hub.status(),
                 "talkback": talkback_hub.status(),
+                "quiet": quiet_info(),
             },
         )
 
@@ -294,10 +296,17 @@ class MicWebSocket(tornado.websocket.WebSocketHandler):
         self._closed = False
         self._loop = tornado.ioloop.IOLoop.current()
         self.wants_detection = self.get_query_argument("analyze", "0") in ("1", "true", "yes")
+        self.manual = self.get_query_argument("manual", "0") in ("1", "true", "yes")
         self._send_json(
-            {"kind": "hello", "sample_rate": MIC_SAMPLE_RATE, "channels": 1, "analyze": True}
+            {
+                "kind": "hello",
+                "sample_rate": MIC_SAMPLE_RATE,
+                "channels": 1,
+                "analyze": True,
+                "quiet": quiet_info(),
+            }
         )
-        mic_hub.add_client(self)
+        mic_hub.add_client(self, manual=self.manual)
 
     # 以下两个方法由采集线程调用，通过 IOLoop 回到主线程发送
     def on_chunk(self, data: bytes):
@@ -698,8 +707,8 @@ async def init_app():
     mic_hub.set_detection_handler(
         lambda event, clip_pcm=None: loop.add_callback(process_detection, event, clip_pcm)
     )
-    mic_hub.start()
-    PeriodicCallback(mic_hub.ensure_started, 5000).start()
+    mic_hub.ensure_started()
+    PeriodicCallback(mic_hub.ensure_started, 2000).start()
     system_monitor.prime()
     power_monitor.sample()
     PeriodicCallback(power_monitor.sample, 10000).start()

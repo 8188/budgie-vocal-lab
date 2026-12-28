@@ -6,7 +6,12 @@ from datetime import datetime, timedelta
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "backend"))
 
-from stats import DailyStatsStore, PowerMonitor  # noqa: E402
+from stats import (  # noqa: E402
+    DEFAULT_PRICE_PER_KWH,
+    DailyStatsStore,
+    PowerMonitor,
+    sichuan_price_reference,
+)
 
 
 def make_event(state="chatter", confidence=0.8, types=None, start=0.5, end=1.5, n_segments=3):
@@ -271,6 +276,19 @@ def test_other_bird_label_is_counted_separately_from_budgie_calls(tmp_path):
     summary = store.daily_summary("2026-12-25")
     assert summary["calls"] == 3
     assert summary["other_bird_count"] == 0
+
+
+def test_sichuan_price_reference_uses_current_month_tiers():
+    assert DEFAULT_PRICE_PER_KWH == 0.6
+    winter = sichuan_price_reference(datetime(2026, 12, 28))
+    assert "2026年12月" in winter
+    assert "非夏季" in winter
+    assert "0–180" in winter and "181–280" in winter and "280 度以上" in winter
+    assert "0.5224" in winter and "0.6224" in winter and "0.8224" in winter
+    summer = sichuan_price_reference(datetime(2027, 7, 1))
+    assert "2027年7月" in summer
+    assert "夏季" in summer
+    assert "0–260" in summer and "460 度以上" in summer
 
 
 def test_flap_is_tracked_separately_from_bird_calls(tmp_path):

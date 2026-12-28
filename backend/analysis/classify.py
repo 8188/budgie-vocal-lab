@@ -127,12 +127,24 @@ def _chirp_spectrum_plausible(f: dict) -> bool:
     harm = f.get("harmonicity", 0.0)
     fm = f.get("fm_span_ratio", 0.0)
     vhigh = f.get("vhigh_ratio", 0.0)
-    if dom < 1800 or flat > 0.30 or fm < 0.05 or vhigh > 0.16:
+    flux = f.get("spectral_flux")
+    if dom < 1800 or flat > 0.30 or fm < 0.05:
         return False
+    if flux is not None and float(flux) < 0.68:
+        return False
+    if vhigh > 0.22:
+        return False
+    # 频带很宽但谐波弱、频谱起伏明显的粗糙叫声（常见于扑翅/高声背景下的短叫）
+    if vhigh > 0.16:
+        return (
+            harm <= 0.45
+            and flat >= 0.14
+            and f.get("bird_band_ratio", 0.0) >= 0.70
+        )
     if f.get("bird_band_ratio", 0.0) >= 0.55 or f.get("low_band_ratio", 1.0) <= 0.45:
         return True
-    # 持续低频嗡声/人声背景下，主频仍明显在高频、谐波和调频清晰的短叫
-    return dom >= 3000 and harm >= 0.75 and fm >= 0.25
+    # 持续低频嗡声/人声背景下，主频仍明显在鸟叫频段、谐波和调频清晰的短叫
+    return 3000 <= dom <= 4900 and harm >= 0.75 and fm >= 0.25
 
 
 def crisp_call_similarity(f: dict) -> float:
@@ -212,20 +224,75 @@ def _is_begging_like(f: dict) -> bool:
 
 FULL_BAND_SUPPORT_DOMINANT_HZ = 1500.0
 
+FRAME_FLUX_MIN = 0.88
+FRAME_FLAT_P25_MAX = 0.09
+FRAME_CONC15_MIN = 0.40
+LEGACY_FLAT_P25_MAX = 0.08
+LEGACY_CONC15_MIN = 0.32
+LEGACY_BIRD_BAND_MIN = 0.55
+
+
+def _frame_chirp_quality_ok(f: dict, synthetic: bool = False) -> bool:
+    """逐帧频谱形态检查：真实鸟叫应在发声帧保留窄带主峰且频谱变化快，撞击/人声/手机声更平坦弥散。"""
+    if "frame_flat_p25" not in f and "frame_conc15" not in f:
+        return True
+    if synthetic:
+        # 高通合成段丢失了原始低频背景，必须靠逐帧窄带主峰和高频谱变化排除撞击/人声残留
+        flux = f.get("spectral_flux")
+        if flux is not None and float(flux) < FRAME_FLUX_MIN:
+            return False
+        if float(f.get("frame_flat_p25", 0.0)) > FRAME_FLAT_P25_MAX:
+            return False
+        if float(f.get("frame_conc15", 1.0)) < FRAME_CONC15_MIN:
+            return False
+        return True
+    if float(f.get("duration_ms", 0.0)) < 25.0:
+        return False
+    if float(f.get("bird_band_ratio", 0.0)) < LEGACY_BIRD_BAND_MIN:
+        return False
+    if float(f.get("frame_flat_p25", 0.0)) > LEGACY_FLAT_P25_MAX:
+        return False
+    if float(f.get("frame_conc15", 1.0)) < LEGACY_CONC15_MIN:
+        return False
+    return True
+
 
 def full_band_supports_bird(feat: dict, orig_feat: dict) -> bool:
     """高通合成段需有原始全频段支持，避免低频人声/嗡声的高频残留被当成鸟叫。"""
+    orig_peak = orig_feat.get("peak_db")
+    if orig_peak is not None and float(orig_peak) < -36.0:
+        return False
+    orig_flux = orig_feat.get("spectral_flux")
+    if orig_flux is not None and float(orig_flux) < 0.72:
+        return False
+    feat_flux = feat.get("spectral_flux")
+    if feat_flux is not None and float(feat_flux) < 0.68:
+        return False
+    if (
+        float(feat.get("dominant_hz", 0.0)) > 4900.0
+        and float(feat.get("fm_span_ratio", 0.0)) < 0.05
+    ):
+        return False
     if float(orig_feat.get("dominant_hz", 0.0)) >= FULL_BAND_SUPPORT_DOMINANT_HZ:
         return True
     return (
         float(feat.get("flatness", 0.0)) >= 0.06
         and float(feat.get("fm_span_ratio", 0.0)) >= 0.45
-        and float(orig_feat.get("flatness", 0.0)) >= 0.035
+        and float(orig_feat.get("flatness", 0.0)) >= 0.055
         and float(feat.get("harmonicity", 0.0)) <= 0.62
     )
 
 
-def segment_flags(f: dict, element_type: str, chirp_like: bool = False) -> dict:
+def segment_flags(f: dict, element_type: str, chirp_like: bool = False, synthetic: bool = False) -> dict:
+    if not _frame_chirp_quality_ok(f, synthetic=synthetic):
+        return {
+            "bird_like": False,
+            "contact_like": False,
+            "begging_like": False,
+            "alarm_like": False,
+            "cluck_like": False,
+            "chirp_like": False,
+        }
     cluck_like = element_type != "other" and _is_cluck_like(f)
     # 高通瞬态鸣叫检测用于找回被背景声压住的短促音节，但若片段本身是低频人声/撞击，
     # 不能仅凭时间重叠或 chirp_like 强行判成鸟叫。
