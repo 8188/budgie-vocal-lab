@@ -3,6 +3,8 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
+import subprocess
 import threading
 import time
 from datetime import datetime
@@ -50,6 +52,61 @@ def parse_meminfo(text: str) -> dict:
         "available_bytes": available,
         "used_bytes": used,
         "percent": percent,
+    }
+
+
+def parse_throttled(raw: str) -> dict:
+    """解析 `vcgencmd get_throttled` 输出，拆分当前/历史欠压与降频标志位。"""
+    text = (raw or "").strip()
+    match = re.search(r"throttled=(0x[0-9a-fA-F]+)", text)
+    if not match:
+        return _unavailable_throttled("无法解析 vcgencmd get_throttled 输出")
+    raw_hex = match.group(1).lower()
+    value = int(raw_hex, 16)
+    flags = {
+        "under_voltage_now": bool(value & 0x1),
+        "freq_capped_now": bool(value & 0x2),
+        "throttled_now": bool(value & 0x4),
+        "soft_temp_limit_now": bool(value & 0x8),
+        "under_voltage_occurred": bool(value & 0x10000),
+        "freq_capped_occurred": bool(value & 0x20000),
+        "throttled_occurred": bool(value & 0x40000),
+        "soft_temp_limit_occurred": bool(value & 0x80000),
+    }
+    now_keys = ("under_voltage_now", "freq_capped_now", "throttled_now", "soft_temp_limit_now")
+    occurred_keys = (
+        "under_voltage_occurred",
+        "freq_capped_occurred",
+        "throttled_occurred",
+        "soft_temp_limit_occurred",
+    )
+    return {
+        "available": True,
+        "raw": raw_hex,
+        "value": value,
+        **flags,
+        "active": any(flags[k] for k in now_keys),
+        "occurred": any(flags[k] for k in occurred_keys),
+        "error": None,
+    }
+
+
+def _unavailable_throttled(error: str | None = None) -> dict:
+    return {
+        "available": False,
+        "raw": None,
+        "value": None,
+        "under_voltage_now": False,
+        "freq_capped_now": False,
+        "throttled_now": False,
+        "soft_temp_limit_now": False,
+        "under_voltage_occurred": False,
+        "freq_capped_occurred": False,
+        "throttled_occurred": False,
+        "soft_temp_limit_occurred": False,
+        "active": False,
+        "occurred": False,
+        "error": error,
     }
 
 
@@ -102,7 +159,7 @@ class ServerHealthTracker:
 
 
 class SystemMonitor:
-    """通过 procfs/statvfs 增量读取系统状态，不启动外部命令，结果短暂缓存。"""
+    """通过 procfs/statvfs 增量读取系统状态；vcgencmd 供电状态随快照一并短时缓存。"""
 
     def __init__(
         self,
@@ -113,6 +170,7 @@ class SystemMonitor:
         thermal_path: str = "/sys/class/thermal/thermal_zone0/temp",
         statvfs_fn=None,
         loadavg_fn=None,
+        vcgencmd_fn=None,
         now_fn=time.monotonic,
         wall_fn=time.time,
         cache_ttl: float = 2.0,
@@ -124,6 +182,7 @@ class SystemMonitor:
         self.thermal_path = thermal_path
         self._statvfs = statvfs_fn or getattr(os, "statvfs", None)
         self._loadavg = loadavg_fn or getattr(os, "getloadavg", None)
+        self._vcgencmd = vcgencmd_fn or self._run_vcgencmd
         self._now = now_fn
         self._wall = wall_fn
         self._started_mono = self._now()
@@ -197,6 +256,26 @@ class SystemMonitor:
         except Exception:
             return []
 
+    def _run_vcgencmd(self) -> str:
+        proc = subprocess.run(
+            ["vcgencmd", "get_throttled"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"vcgencmd 返回 {proc.returncode}")
+        return proc.stdout.strip()
+
+    def _read_throttled(self) -> dict:
+        try:
+            return parse_throttled(self._vcgencmd())
+        except FileNotFoundError:
+            return _unavailable_throttled("系统没有 vcgencmd")
+        except Exception as exc:
+            return _unavailable_throttled(f"vcgencmd 读取失败：{exc}")
+
     def snapshot(self) -> dict:
         now = self._now()
         with self._lock:
@@ -223,6 +302,7 @@ class SystemMonitor:
                 },
                 "memory": self._read_memory(),
                 "disk": self._read_disk(),
+                "throttled": self._read_throttled(),
                 "uptime_s": self._read_uptime(),
                 "service_uptime_s": round(max(0.0, now - self._started_mono), 1),
                 "updated": round(self._wall(), 3),

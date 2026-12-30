@@ -11,7 +11,13 @@ sys.path.insert(0, os.path.join(ROOT, "backend"))
 from analysis import analyze_recording, analyze_wav_bytes, decode_wav, extract_features, load_wav, segment  # noqa: E402
 from analysis.classify import classify_element, full_band_supports_bird, score_states, segment_flags  # noqa: E402
 from analysis.flap import analyze_flap  # noqa: E402
-from analysis.service import LiveAnalyzer  # noqa: E402
+from analysis.reference import (  # noqa: E402
+    FLAP_SIM_THRESHOLD,
+    REFERENCES,
+    flap_match_ok,
+    match_references,
+)
+from analysis.service import LiveAnalyzer, _summary  # noqa: E402
 
 SR = 22050
 SAMPLE = os.path.join(ROOT, "resources", "sounds", "Budgie Sounds 1_0.wav")
@@ -559,3 +565,41 @@ def test_periodic_broadband_collision_is_not_flap():
     flap = analyze_flap(x, SR)
     assert flap["features"]["vhigh_ratio"] > 0.16
     assert flap["is_flap"] is False
+
+
+def test_reference_similarity_matches_labeled_alarm_and_flap():
+    alarm_ref = next(ref for ref in REFERENCES if ref["kind"] == "alarm")
+    alarm_match = match_references(alarm_ref["descriptor"])
+    assert alarm_match["alarm_similarity"] == 1.0
+    assert alarm_match["matched_state"] == "alarm"
+
+    flap_ref = next(ref for ref in REFERENCES if ref["kind"] == "flap")
+    flap_match = match_references(flap_ref["descriptor"])
+    assert flap_match["flap_similarity"] == 1.0
+    assert flap_match["matched_state"] == "flap"
+    assert match_references(None)["matched_state"] is None
+
+
+def test_flap_candidate_requires_reference_or_extreme_periodic_flutter():
+    candidate = {"is_flap": True, "features": {"peaks": 5, "peak_med": 5.0, "interval_cv": 0.4, "depth_db": 12.0}}
+    assert flap_match_ok(candidate, {"flap_similarity": FLAP_SIM_THRESHOLD}) is True
+    assert flap_match_ok(candidate, {"flap_similarity": 0.2}) is False
+    synthetic = {
+        "is_flap": True,
+        "features": {"peaks": 9, "peak_med": 41.0, "interval_cv": 0.06, "depth_db": 34.0},
+    }
+    assert flap_match_ok(synthetic, {"flap_similarity": 0.05}) is True
+
+
+def test_summary_overrides_alarm_reference_match():
+    flap = {"is_flap": True, "score": 0.75, "reason": "疑似扑动", "features": {}}
+    reference = {
+        "alarm_similarity": 1.0,
+        "flap_similarity": 0.05,
+        "matched_state": "alarm",
+    }
+    summary = _summary([], 1.0, flap, reference)
+    assert summary["state"] == "alarm"
+    assert summary["scores"]["alarm"] == 1.0
+    assert "警觉/警报声参考相似度 100%" in summary["explanation"]
+    assert summary["scores"]["flap"] == 0.75

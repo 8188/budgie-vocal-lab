@@ -14,6 +14,7 @@ from scipy.signal import resample_poly
 from analysis.classify import RECORDABLE_STATES
 from analysis.prelabel import AUTO_LABEL_THRESHOLD, build_prelabel
 from audio_storage import libsndfile_available, write_flac
+from quiet_hours import to_cn
 
 CLIP_ID_RE = re.compile(r"^[0-9A-Za-z_\-]+$")
 CLIP_LABELS = ("bird", "budgie", "other_bird", "not_bird")
@@ -235,6 +236,7 @@ class ClipStore:
                 summary,
                 result.get("segments") or [],
                 result.get("flap"),
+                result.get("reference"),
             )
             auto_label = None
             if prelabel["prelabel_label"] == "budgie" and prelabel["prelabel_confidence"] >= AUTO_LABEL_THRESHOLD:
@@ -332,7 +334,7 @@ class ClipStore:
                         return dict(meta), path
         return None
 
-    def summary(self, limit: int = 40) -> dict:
+    def summary(self, limit: int = 40, now: datetime | None = None) -> dict:
         with self._lock:
             clips = [dict(c) for c in self._clips]
         for clip in clips:
@@ -340,6 +342,8 @@ class ClipStore:
             clip.setdefault("manual_label_source", None)
             clip.setdefault("note", None)
         count = len(clips)
+        today = to_cn(now).date().isoformat()
+        today_count = sum(1 for c in clips if str(c.get("ts") or "")[:10] == today)
         total_bytes = sum(int(c.get("size_bytes", 0)) for c in clips)
         clips.reverse()
         if limit > 0:
@@ -347,5 +351,6 @@ class ClipStore:
         return {
             "clips": clips,
             "count": count,
+            "today_count": today_count,
             "total_bytes": total_bytes,
         }

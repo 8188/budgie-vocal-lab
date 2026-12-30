@@ -445,6 +445,16 @@
         body.textContent = '';
         $('analysisSub').textContent = `${sourceLabel} · ${result.duration_s.toFixed(2)} s · ${result.n_segments} 个片段`;
         body.appendChild(renderSummary(result.summary));
+        const ref = result.reference;
+        if (ref && Array.isArray(ref.matches) && ref.matches.length) {
+            const best = ref.matches[0];
+            if (Number(best.similarity) >= 0.45) {
+                const chip = el('div', 'window-row');
+                chip.appendChild(el('span', 'window-chip',
+                    `参考相似度：${best.kind_label} ${Math.round(Number(best.similarity) * 100)}%（${best.source}）`));
+                body.appendChild(chip);
+            }
+        }
 
         if (result.windows.length > 1) {
             const row = el('div', 'window-row');
@@ -1312,10 +1322,14 @@
         const oldGrid = list.querySelector('.clips-grid');
         const scrollTop = oldGrid ? oldGrid.scrollTop : 0;
         list.textContent = '';
-        const data = state.clipData || { clips: [], count: 0, total_bytes: 0, library_bytes: 0, total_audio_bytes: 0 };
+        const data = state.clipData || { clips: [], count: 0, today_count: 0, total_bytes: 0, library_bytes: 0, total_audio_bytes: 0 };
         const clips = Array.isArray(data.clips) ? data.clips : [];
-        $('clipsTabBadge').textContent = String(data.count || 0);
-        $('clipsStorage').textContent = `叫声录音 ${fmtBytes(data.total_bytes)} · ${data.count || 0} 段`;
+        const todayCount = Number(data.today_count) || 0;
+        const totalCount = Number(data.count) || 0;
+        $('clipsTabBadge').textContent = String(todayCount);
+        $('clipsTabBadge').title = `今日新增 ${todayCount} 段（累计 ${totalCount} 段）`;
+        $('clipsTabBadge').setAttribute('aria-label', `今日新增 ${todayCount} 段，累计 ${totalCount} 段`);
+        $('clipsStorage').textContent = `叫声录音 ${fmtBytes(data.total_bytes)} · 累计 ${totalCount} 段`;
         $('audioStorage').textContent = `全部音频 ${fmtBytes(data.total_audio_bytes)}（音频库 ${fmtBytes(data.library_bytes)}）`;
         updateClipFilterUI();
 
@@ -2456,7 +2470,7 @@
     }
 
     function renderSystemTab(body) {
-        body.appendChild(el('div', 'stats-range-note', '树莓派系统状态 · 直接读取 procfs/statvfs 并按需缓存，不启动外部命令；仅在本标签打开时刷新'));
+        body.appendChild(el('div', 'stats-range-note', '树莓派系统状态 · 采样数据直接读取 procfs/statvfs，供电状态读取 vcgencmd get_throttled，均服务端缓存 2 秒；仅在本标签打开时刷新'));
         const s = statsUi.system;
         if (!s && (statsUi.systemLoading || !statsUi.systemError)) {
             body.appendChild(el('p', 'empty-hint', '正在读取树莓派系统状态…'));
@@ -2539,6 +2553,36 @@
             null,
             null,
         ));
+        const th = s.throttled || {};
+        const activeFlags = [];
+        if (th.under_voltage_now) activeFlags.push('当前欠压');
+        if (th.freq_capped_now) activeFlags.push('频率受限');
+        if (th.throttled_now) activeFlags.push('降频中');
+        if (th.soft_temp_limit_now) activeFlags.push('软温度限频');
+        const currentMask = th.available && Number.isFinite(Number(th.value))
+            ? (Number(th.value) & 0xf)
+            : null;
+        const maskText = currentMask != null ? `0x${currentMask.toString(16)}` : '—';
+        let thValue = '—';
+        let thColor = null;
+        let thSub = th.error || 'vcgencmd 不可用';
+        if (th.available) {
+            if (activeFlags.length) {
+                thValue = '供电/降频异常';
+                thColor = '#f87171';
+                thSub = `当前掩码 ${maskText} · ${activeFlags.join('、')}`;
+            } else {
+                thValue = '正常';
+                thColor = '#2dd4bf';
+                thSub = `当前掩码 ${maskText} · 无欠压、频率受限或降频`;
+            }
+        }
+        const thCard = sysCard('供电/降频状态', thValue, thSub, null, null);
+        if (thColor) {
+            const valueEl = thCard.querySelector('.sys-value');
+            if (valueEl) valueEl.style.color = thColor;
+        }
+        grid.appendChild(thCard);
         body.appendChild(grid);
 
         const load = Array.isArray(cpu.load) && cpu.load.length
@@ -2551,7 +2595,10 @@
         if (statsUi.systemError) {
             body.appendChild(el('p', 'weather-warning', `刷新失败，显示上次结果：${statsUi.systemError}`));
         }
-        body.appendChild(el('p', 'stats-note', '数据来自 /proc/stat、/proc/meminfo、/proc/uptime、/sys/class/thermal 与 os.statvfs；CPU 使用率为两次采样之间的增量，服务端缓存 2 秒，前端仅在本标签打开时每 5 秒请求一次，读取本身几乎不占资源。服务器在线时间包含系统启动时长与服务进程运行时长；断线次数由服务端按服务启动次数统计并持久化（在线时间清零，即服务重启或树莓派重启时 +1），浏览器不再额外轮询检测。'));
+        if (th.available && activeFlags.length) {
+            body.appendChild(el('p', 'weather-warning', `检测到当前供电不足或降频（${activeFlags.join('、')}，当前掩码 ${maskText}）。请检查 5V 电源与 USB-C 线缆是否虚标或压降过大；持续欠压会影响树莓派稳定性。`));
+        }
+        body.appendChild(el('p', 'stats-note', '采样数据来自 /proc/stat、/proc/meminfo、/proc/uptime、/sys/class/thermal 与 os.statvfs；供电/降频状态来自 vcgencmd get_throttled，只展示当前状态位（当前欠压、频率受限、降频中、软温度限频），不显示历史位。CPU 使用率为两次采样之间的增量，服务端缓存 2 秒，前端仅在本标签打开时每 5 秒请求一次，读取本身几乎不占资源。服务器在线时间包含系统启动时长与服务进程运行时长；断线次数由服务端按服务启动次数统计并持久化（在线时间清零，即服务重启或树莓派重启时 +1），浏览器不再额外轮询检测。'));
     }
 
     function isDataStatsTab() {

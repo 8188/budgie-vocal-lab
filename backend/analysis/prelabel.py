@@ -43,7 +43,9 @@ def build_prelabel(
     summary: dict,
     segments: list[dict] | None = None,
     flap: dict | None = None,
+    reference: dict | None = None,
 ) -> dict:
+    reference = reference or {}
     scores = {
         k: float(v)
         for k, v in (summary.get("scores") or {}).items()
@@ -82,21 +84,31 @@ def build_prelabel(
 
     if state in BIRD_CALL_STATES:
         label = "budgie"
-        conf = 0.45 * sim + 0.35 * margin_norm + 0.20 * state_norm
+        alarm_sim = float(reference.get("alarm_similarity") or 0.0)
+        alarm_ref = state == "alarm" and reference.get("matched_state") == "alarm"
+        sim_for_conf = max(sim, alarm_sim) if alarm_ref else sim
+        conf = 0.45 * sim_for_conf + 0.35 * margin_norm + 0.20 * state_norm
         if unsupported_only:
             reasons.append("原始全频段支持不足（主频偏低），可能是人声谐波或低频环境声")
-        elif sim < 0.55:
+        elif not alarm_ref and sim < 0.55:
             reasons.append(f"与典型清脆虎皮叫相似度较低（{sim:.0%}）")
-        elif sim < CRISP_SIM_THRESHOLD:
+        elif not alarm_ref and sim < CRISP_SIM_THRESHOLD:
             reasons.append(f"与典型清脆虎皮叫相似度一般（{sim:.0%}）")
-        detail = f"虎皮鹦鹉（{STATE_LABELS.get(state, state)}，置信 {conf:.0%}，与典型清脆叫相似度 {sim:.0%}）"
+        if alarm_ref:
+            detail = (
+                f"虎皮鹦鹉（{STATE_LABELS.get(state, state)}，置信 {conf:.0%}，"
+                f"与已标注警觉/警报声参考相似度 {alarm_sim:.0%}）"
+            )
+        else:
+            detail = f"虎皮鹦鹉（{STATE_LABELS.get(state, state)}，置信 {conf:.0%}，与典型清脆叫相似度 {sim:.0%}）"
     elif state == "flap":
         label = "budgie"
         flap_score = float((flap or {}).get("score") or scores.get("flap", 0.0) or state_conf)
         conf = 0.70 * min(1.0, flap_score / 0.85) + 0.30 * margin_norm
         if flap_score < 0.70:
             reasons.append(f"扑翅特征不够强（{flap_score:.2f}）")
-        reasons.append("扑翅/振翅与规律撞击声较难区分，需人工确认")
+        flap_sim = float(reference.get("flap_similarity") or 0.0)
+        reasons.append(f"与已标注扑翅参考相似度 {flap_sim:.0%}；扑翅/振翅与规律撞击声较难区分，需人工确认")
         detail = f"虎皮活动-扑翅/振翅（置信 {conf:.0%}，不计入鸟叫次数）"
     else:
         label = "not_bird"

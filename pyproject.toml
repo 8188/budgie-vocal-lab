@@ -1,6 +1,6 @@
 [project]
 name = "budgie"
-version = "0.1.0"
+version = "0.1.1"
 description = "Budgie sound board and reference vocalization analyzer"
 requires-python = ">=3.9"
 dependencies = [

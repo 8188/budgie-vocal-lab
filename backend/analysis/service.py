@@ -19,6 +19,12 @@ from .classify import (
 from .chirp import detect_chirp_bursts, highpass_audio
 from .features import extract_features
 from .flap import analyze_flap
+from .reference import (
+    empty_reference_result,
+    extract_descriptor,
+    flap_match_ok,
+    match_references,
+)
 from .segment import SegmentParams, segment
 
 
@@ -173,16 +179,35 @@ def _pick_state(scores: dict) -> tuple[str, float]:
     return top_state, round(max(0.3, min(0.85, conf)), 2)
 
 
-def _summary(segments: list[dict], duration_s: float, flap: dict | None = None) -> dict:
+def _summary(
+    segments: list[dict],
+    duration_s: float,
+    flap: dict | None = None,
+    reference: dict | None = None,
+) -> dict:
     res = score_states(segments, duration_s)
     state, conf = _pick_state(res["scores"])
     flap = flap or {}
+    reference = reference or empty_reference_result()
     scores = dict(res["scores"])
     scores["flap"] = flap.get("score", 0.0) if flap.get("is_flap") else 0.0
-    if flap.get("is_flap") and state not in ("alarm", "begging", "contact", "chatter"):
+    if reference.get("matched_state") == "alarm":
+        alarm_sim = float(reference.get("alarm_similarity") or 0.0)
+        state = "alarm"
+        scores["alarm"] = round(max(float(scores.get("alarm") or 0.0), alarm_sim), 3)
+        conf = round(max(conf, min(0.85, 0.60 + 0.35 * alarm_sim)), 2)
+        explanation = (
+            f"与已标注的警觉/警报声参考相似度 {alarm_sim:.0%}，"
+            "按警觉/警报声计入鸟叫。"
+        )
+    elif flap.get("is_flap") and state not in ("alarm", "begging", "contact", "chatter"):
         state = "flap"
         conf = round(float(flap.get("score", 0.6)), 2)
-        explanation = f"{flap.get('reason', '呈规律重复的宽带扑动声')}，不计入鸟叫次数。"
+        flap_sim = float(reference.get("flap_similarity") or 0.0)
+        explanation = (
+            f"{flap.get('reason', '呈规律重复的宽带扑动声')}，"
+            f"与已标注的扑翅声参考相似度 {flap_sim:.0%}，不计入鸟叫次数。"
+        )
     else:
         explanation = explain_state(state, segments, duration_s)
     types = {}
@@ -210,6 +235,18 @@ def analyze_recording(
     duration_s = x.size / sr if sr else 0.0
     segments, _ = _analyze_segments(x, sr, params)
     flap = analyze_flap(x, sr)
+    descriptor = extract_descriptor(x, sr)
+    reference = match_references(descriptor)
+    if flap.get("is_flap") and not flap_match_ok(flap, reference):
+        flap = {
+            **flap,
+            "is_flap": False,
+            "score": 0.0,
+            "reason": (
+                "扑翅候选与已标注扑翅参考相似度不足"
+                f"（{float(reference.get('flap_similarity') or 0.0):.0%}）"
+            ),
+        }
 
     windows: list[dict] = []
     if segments:
@@ -237,7 +274,7 @@ def analyze_recording(
                 }
             )
 
-    summary = _summary(segments, duration_s, flap)
+    summary = _summary(segments, duration_s, flap, reference)
     public_segments = [
         {k: v for k, v in s.items() if k != "flags"} for s in segments
     ]
@@ -249,6 +286,7 @@ def analyze_recording(
         "windows": windows,
         "summary": summary,
         "flap": flap,
+        "reference": reference,
         "disclaimer": DISCLAIMER,
     }
 

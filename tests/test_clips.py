@@ -110,6 +110,7 @@ def test_clip_store_saves_bird_clips_and_reports_bytes(tmp_path):
 
     summary = store.summary()
     assert summary["count"] == 2
+    assert summary["today_count"] == 0
     assert len(summary["clips"]) == 2
     assert summary["total_bytes"] == path.stat().st_size + (tmp_path / flap_clip["file"]).stat().st_size
 
@@ -121,6 +122,16 @@ def test_clip_store_saves_bird_clips_and_reports_bytes(tmp_path):
     assert reloaded.summary()["count"] == 2
     index = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
     assert index["clips"][0]["id"] == clip["id"]
+
+
+def test_clip_store_summary_counts_today_cn(tmp_path):
+    store = ClipStore(str(tmp_path))
+    store.save_pcm16(pcm_of(1.2), SR, make_event(), now=datetime(2026, 12, 25, 23, 59, 0))
+    store.save_pcm16(pcm_of(1.2), SR, make_event(), now=datetime(2026, 12, 26, 9, 0, 0))
+    summary = store.summary(now=datetime(2026, 12, 26, 12, 0, 0))
+    assert summary["count"] == 2
+    assert summary["today_count"] == 1
+    assert store.summary(now=datetime(2026, 12, 27, 0, 1, 0))["today_count"] == 0
 
 
 def test_load_audio_reads_saved_clip(tmp_path):

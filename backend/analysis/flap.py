@@ -106,7 +106,7 @@ def analyze_flap(x: np.ndarray, sr: int) -> dict:
     common = {
         "duration": 0.08 <= active_s <= 3.0,
         "rate": 8.0 <= rate_hz <= 45.0,
-        "peaks": peak_count >= 3,
+        "peaks": peak_count >= 4,
         "regular": cv <= 1.10,
         "contrast": peak_med >= 1.30,
         "depth": depth_db >= 4.0,
@@ -120,7 +120,7 @@ def analyze_flap(x: np.ndarray, sr: int) -> dict:
         "flap_rate": rate_hz <= 13.0,
         "clear_peaks": peak_med >= 1.40,
         "flatness": flat >= 0.07 and flat <= 0.45,
-        "low_harmonic": harm <= 0.60,
+        "low_harmonic": harm <= 0.50,
         "dominant": 2400.0 <= dom <= 4500.0,
         "bird_band": f.get("bird_band_ratio", 0.0) >= 0.78,
         "vhigh": vhigh <= 0.16,
