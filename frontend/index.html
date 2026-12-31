@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>虎皮鹦鹉声学互动台</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23050912'/%3E%3Cpath d='M10 32h6l4-14 6 28 6-20 5 12 4-6h13' fill='none' stroke='%232dd4bf' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-    <link rel="stylesheet" href="css/index.css?v=24">
+    <link rel="stylesheet" href="css/index.css?v=25">
 </head>
 <body>
     <div class="bg-grid" aria-hidden="true"></div>
@@ -52,7 +52,7 @@
                 <div id="soundList" class="sound-list">
                     <p class="empty-hint">正在读取声音列表…</p>
                 </div>
-                <p class="panel-foot">同一时刻只播放一个声音；树莓派扬声器播放期间麦克风会暂停统计和录音保存。</p>
+                <p class="panel-foot">同一时刻只播放一个声音；播放期间暂停统计与录音。</p>
             </section>
 
             <section class="panel monitor" id="monitorPanel" role="tabpanel" aria-labelledby="tab-console" data-tab-panel="console">
@@ -104,9 +104,9 @@
                         <span class="switch-label">实时识别</span>
                     </label>
                 </div>
-                <p class="control-hint">监听音量默认静音，调到 0 时浏览器不再播放麦克风声音；它只影响麦克风实时监听，不影响识别、统计，也不影响你点击录音时的播放。</p>
-                <p class="control-hint quiet-hint" id="quietHint">夜间静默：北京时间 20:00–次日 04:00 默认不开启监听（暂停麦克风采集与后台分析），04:00 自动恢复；需要时点击「开始监听」可临时手动打开，停止后恢复静默。实时对讲不受影响。</p>
-                <p class="control-hint talk-hint" id="talkHint">实时对讲会把浏览器麦克风声音送到树莓派扬声器；对讲期间浏览器监听保持开启，后台识别、统计和录音暂停，结束后短暂等待回声衰减再恢复。外放时建议调低监听音量或戴耳机，减少回声。</p>
+                <p class="control-hint">监听音量只影响浏览器实时监听，不影响识别、统计与录音播放。</p>
+                <p class="control-hint quiet-hint" id="quietHint">夜间静默：北京时间 20:00–次日 04:00 默认不监听；可手动开启，停止后恢复静默。对讲不受影响。</p>
+                <p class="control-hint talk-hint" id="talkHint">对讲会把浏览器麦克风声音送到树莓派扬声器；期间后台识别、统计与录音暂停，监听保持开启。</p>
 
                 <div class="live-feed-wrap">
                     <div class="feed-head">
@@ -114,7 +114,7 @@
                         <span class="feed-meta" id="feedMeta">识别已关闭</span>
                     </div>
                     <div id="liveFeed" class="live-feed">
-                        <p class="empty-hint">打开「实时识别」后，检测到的叫声会显示在这里；鸟叫和扑翅声会在后台分别保存为短录音。</p>
+                        <p class="empty-hint">打开「实时识别」后，检测到的叫声会显示在这里。</p>
                     </div>
                 </div>
             </section>
@@ -123,7 +123,7 @@
                 <div class="panel-head">
                     <div>
                         <h2 id="clipsTitle">叫声录音</h2>
-                        <p class="panel-sub">后台检测到鸟叫或扑翅声时自动保存 1–3 秒 FLAC 短片段（北京时间 UTC+8）；点击播放只在当前浏览器发声，不影响树莓派监听；可标记虎皮 / 其他鸟 / 非鸟叫、添加注释、一键复制时间并勾选删除</p>
+                        <p class="panel-sub">后台检测到鸟叫或扑翅声时自动保存 1–3 秒 FLAC 片段，可回放、标记、注释和删除</p>
                     </div>
                     <div class="clips-tools">
                         <span class="storage-pill" id="clipsStorage">叫声录音 —</span>
@@ -141,14 +141,14 @@
                 <div id="clipsList" class="clips-list">
                     <p class="empty-hint">正在读取叫声录音…</p>
                 </div>
-                <p class="panel-foot">只保存鸟叫（惊叫/乞食/联络/鸣叫）和扑翅声，安静片段和环境噪声不计数也不保存；录音以 22.05 kHz FLAC 压缩保存，体积约为原始 WAV 的三分之一。录音不会自动删除，仅统计段数和占用空间，需要时请自行迁移或勾选删除。标记为「其他鸟」的录音单列为其他鸟叫，不计入虎皮鹦鹉次数；标记为「非鸟叫」或手动删除录音后，对应记录会自动从统计中剔除。新录音会尝试自动预标注并显示置信度：高置信度自动标记的按钮带虚线框，首次点击为确认；不确定的直接显示「待确认」，不预先激活标签，请优先核对；「只看未标注」可筛出所有还没标记的录音。浏览器播放录音只在当前电脑发声，不会暂停树莓派监听。</p>
+                <p class="panel-foot">只保存鸟叫与扑翅声，FLAC 压缩，录音不自动删除；标记「非鸟叫」或删除后自动从统计剔除。预标注高置信度带虚线框，首次点击为确认；「只看未标注」可筛出待核对录音。回放只在浏览器发声，不影响树莓派监听。</p>
             </section>
 
             <section class="panel stats" id="statsPanel" role="tabpanel" aria-labelledby="tab-stats" data-tab-panel="stats" hidden>
                 <div class="panel-head">
                     <div>
                         <h2 id="statsTitle">统计与电费</h2>
-                        <p class="panel-sub">可选时间段，默认近 7 日；时间均为北京时间（UTC+8），每 15 秒刷新</p>
+                        <p class="panel-sub">默认近 7 日 · 北京时间 · 每 15 秒刷新</p>
                     </div>
                     <div class="stats-tools">
                         <div class="preset-group" role="group" aria-label="快捷时间段">
@@ -165,7 +165,6 @@
                 <div class="stats-tabs" role="tablist" aria-label="统计分类">
                     <button class="stats-tab active" type="button" role="tab" data-stats-tab="overview" aria-selected="true">概览</button>
                     <button class="stats-tab" type="button" role="tab" data-stats-tab="trends" aria-selected="false">每日走势</button>
-                    <button class="stats-tab" type="button" role="tab" data-stats-tab="states" aria-selected="false">状态分布</button>
                     <button class="stats-tab" type="button" role="tab" data-stats-tab="weather" aria-selected="false">天气</button>
                     <button class="stats-tab" type="button" role="tab" data-stats-tab="system" aria-selected="false">树莓派</button>
                 </div>
@@ -178,7 +177,7 @@
                 <div class="panel-head">
                     <div>
                         <h2 id="analysisTitle">参考分析</h2>
-                        <p class="panel-sub" id="analysisSub">在「声板与监听」或「叫声录音」里选择样本后点击「分析」查看结果</p>
+                        <p class="panel-sub" id="analysisSub">在声板或叫声录音里选择样本后点击「分析」</p>
                     </div>
                 </div>
                 <div id="analysisBody" class="analysis-body">
@@ -191,7 +190,7 @@
             <div class="footer-mascot">
                 <img src="resources/pics/budgie_illustration.png" alt="虎皮鹦鹉插画">
                 <div class="footer-text">
-                    <p>叫声解读由声学特征规则推断，仅作参考，不代表对叫声含义的确定翻译。</p>
+                    <p>叫声解读由声学特征规则推断，仅供参考。</p>
                     <p class="footer-credit">头像照片：项目内置素材 · 插画：Openclipart（CC0 公共领域） · 北京时间（UTC+8）</p>
                 </div>
             </div>
@@ -199,6 +198,6 @@
     </div>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
-    <script src="js/index.js?v=24"></script>
+    <script src="js/index.js?v=25"></script>
 </body>
 </html>

@@ -720,7 +720,7 @@
         monitor.liveCount = 0;
         const feed = $('liveFeed');
         feed.textContent = '';
-        feed.appendChild(el('p', 'empty-hint', '打开「实时识别」后，检测到的叫声会显示在这里；鸟叫也会在后台自动保存为短录音。'));
+        feed.appendChild(el('p', 'empty-hint', '打开「实时识别」后，检测到的叫声会显示在这里。'));
     }
 
     function handleMicMessage(raw) {
@@ -895,11 +895,11 @@
         hint.classList.toggle('warn', !supported);
         hint.classList.toggle('talking', supported && talk.active);
         if (!supported) {
-            hint.textContent = '当前页面不是 HTTPS 或 localhost，浏览器不允许使用麦克风；请通过 HTTPS 或本机 localhost 访问后再使用实时对讲。';
+            hint.textContent = '当前页面不是 HTTPS 或 localhost，无法使用麦克风。';
         } else if (talk.active) {
-            hint.textContent = '对讲中：浏览器麦克风 → 树莓派扬声器；树莓派麦克风监听继续送到浏览器，后台识别、统计与录音暂停，避免把对讲声算成鸟叫。外放时建议调低监听音量或戴耳机，减少回声。';
+            hint.textContent = '对讲中：后台识别、统计与录音已暂停，监听保持开启；外放建议戴耳机或调低监听音量。';
         } else {
-            hint.textContent = '实时对讲会把浏览器麦克风声音送到树莓派扬声器；对讲期间浏览器监听保持开启，后台识别、统计和录音暂停，结束后短暂等待回声衰减再恢复。';
+            hint.textContent = '对讲会把浏览器麦克风声音送到树莓派扬声器；期间后台识别、统计与录音暂停，监听保持开启。';
         }
     }
 
@@ -1334,7 +1334,7 @@
         updateClipFilterUI();
 
         if (!clips.length) {
-            list.appendChild(el('p', 'empty-hint', '还没有保存到鸟叫片段。后台检测到鸟叫后会自动保存 1–3 秒短录音。'));
+            list.appendChild(el('p', 'empty-hint', '还没有保存到录音。'));
             syncPlayerUI();
             updateClipSelectionUI();
             return;
@@ -1914,12 +1914,6 @@
             data.avg_duration_s != null ? 's' : '',
             `鸟叫累计 ${data.total_bird_duration_s.toFixed(1)} s`,
         ));
-        tiles.appendChild(statTile(
-            '估算耗电',
-            (p.energy_wh || 0).toFixed(2),
-            'Wh',
-            `约 ${(p.kwh || 0).toFixed(4)} kWh`,
-        ));
         let costStr = '0';
         if (cost > 0) costStr = cost < 0.0001 ? '<0.0001' : cost < 1 ? cost.toFixed(4) : cost.toFixed(2);
         tiles.appendChild(statTile(
@@ -1928,13 +1922,9 @@
             '元',
             `按 ${price.toFixed(2)} 元/kWh 估算`,
         ));
-        tiles.appendChild(statTile(
-            '当前功率',
-            (p.current_w || 0).toFixed(1),
-            'W',
-            '估算值（含 HAT）',
-        ));
         body.appendChild(tiles);
+
+        body.appendChild(renderRoseBlock(data));
 
         const cols = el('div', 'stats-cols');
         cols.appendChild(renderHourlyBlock(data));
@@ -1942,11 +1932,8 @@
         body.appendChild(cols);
 
         const notes = el('div', 'stats-notes');
-        if (p.note) notes.appendChild(el('p', 'stats-note', p.note));
-        if (p.cost_note) notes.appendChild(el('p', 'stats-note', p.cost_note));
-        if (p.price_reference) notes.appendChild(el('p', 'stats-note stats-note-reference', p.price_reference));
-        notes.appendChild(el('p', 'stats-note', '「虎皮鹦鹉叫」只统计鸟叫（惊叫/乞食/联络/鸣叫），未标记的自动识别默认计入虎皮；标记为「其他鸟」的录音单列为其他鸟叫，不计入虎皮次数；标记为「非鸟叫」或删除后从统计中剔除；扑翅声单独记录，不计数也不计入叫声次数；安静片段与环境噪声归为其他声音，不计数也不保存录音。'));
-        notes.appendChild(el('p', 'stats-note', '统计由树莓派麦克风常驻监听自动累计；只有在树莓派扬声器播放教说/样本或语音对讲期间暂停计数，浏览器回放录音不会暂停后台监听。'));
+        notes.appendChild(el('p', 'stats-note', '只统计鸟叫；标记为「其他鸟」单列，非鸟叫或删除后自动剔除；扑翅声单列。'));
+        notes.appendChild(el('p', 'stats-note', '树莓派播放或对讲时暂停计数；浏览器回放不影响后台监听。'));
         body.appendChild(notes);
     }
 
@@ -2091,8 +2078,7 @@
         TREND_METRICS.forEach((metric) => grid.appendChild(renderTrendCard(metric, daily)));
         body.appendChild(grid);
         const notes = el('div', 'stats-notes');
-        notes.appendChild(el('p', 'stats-note', '每日走势包含虎皮鹦鹉叫、其他鸟叫、扑翅声、其他声音次数、估算耗电和鸟叫总时长；未产生记录的日期按 0 显示，电费按当前输入电价估算。'));
-        notes.appendChild(el('p', 'stats-note', '切换上方日期范围可查看近 7 天、近 30 天或自定义区间；悬停数据点可查看当天具体数值。'));
+        notes.appendChild(el('p', 'stats-note', '悬停数据点可查看当天数值；未记录日期按 0 显示。'));
         body.appendChild(notes);
     }
 
@@ -2191,48 +2177,32 @@
         return svg;
     }
 
-    function renderStatesTab(body, data) {
-        appendRangeNote(body, data, '只统计鸟叫（不含扑翅声与其他声音）');
+    function renderRoseBlock(data) {
         const breakdown = Array.isArray(data.state_breakdown) ? data.state_breakdown : [];
         const activeStates = breakdown.filter((s) => Number(s.count) > 0);
         const block = el('div', 'stats-block rose-block');
         block.appendChild(el('h3', 'stats-block-title', '状态分布 · 玫瑰图'));
         if (!activeStates.length) {
             block.appendChild(el('p', 'empty-hint', '所选时间段内还没有记录到鸟叫。'));
-        } else {
-            const total = activeStates.reduce((sum, s) => sum + (Number(s.count) || 0), 0);
-            block.appendChild(el('p', 'panel-sub stats-sub', '花瓣半径按鸟叫次数开方缩放，面积与次数成比例；百分比为该状态占全部鸟叫的比例。'));
-            const wrap = el('div', 'rose-wrap');
-            wrap.appendChild(buildRoseChart(activeStates, total));
-            const legend = el('div', 'rose-legend');
-            activeStates.forEach((s) => {
-                const row = el('div', 'rose-legend-row');
-                const dot = el('span', 'rose-dot');
-                dot.style.background = stateColor(s.state);
-                row.appendChild(dot);
-                row.appendChild(el('span', 'rose-legend-label', s.label || s.state));
-                row.appendChild(el('span', 'rose-legend-count', `${s.count} 次`));
-                row.appendChild(el('span', 'rose-legend-pct', `${((Number(s.count) / total) * 100).toFixed(1)}%`));
-                legend.appendChild(row);
-            });
-            wrap.appendChild(legend);
-            block.appendChild(wrap);
+            return block;
         }
-        body.appendChild(block);
-
-        if (Array.isArray(data.type_breakdown) && data.type_breakdown.length) {
-            const typeBlock = el('div', 'stats-block');
-            typeBlock.appendChild(el('h3', 'stats-block-title', '音节类型分布'));
-            const chips = el('div', 'type-chips');
-            data.type_breakdown.forEach((t) => {
-                chips.appendChild(el('span', `type-badge ${t.type}`, `${t.label} ×${t.count}`));
-            });
-            typeBlock.appendChild(chips);
-            body.appendChild(typeBlock);
-        }
-        const notes = el('div', 'stats-notes');
-        notes.appendChild(el('p', 'stats-note', '状态分布只统计鸟叫（惊叫/乞食/联络/鸣叫），不含扑翅声和其他声音；花瓣为各状态相对次数占比，悬停花瓣或查看右侧图例可读具体次数与百分比。'));
-        body.appendChild(notes);
+        const total = activeStates.reduce((sum, s) => sum + (Number(s.count) || 0), 0);
+        const wrap = el('div', 'rose-wrap');
+        wrap.appendChild(buildRoseChart(activeStates, total));
+        const legend = el('div', 'rose-legend');
+        activeStates.forEach((s) => {
+            const row = el('div', 'rose-legend-row');
+            const dot = el('span', 'rose-dot');
+            dot.style.background = stateColor(s.state);
+            row.appendChild(dot);
+            row.appendChild(el('span', 'rose-legend-label', s.label || s.state));
+            row.appendChild(el('span', 'rose-legend-count', `${s.count} 次`));
+            row.appendChild(el('span', 'rose-legend-pct', `${((Number(s.count) / total) * 100).toFixed(1)}%`));
+            legend.appendChild(row);
+        });
+        wrap.appendChild(legend);
+        block.appendChild(wrap);
+        return block;
     }
 
     function weatherCodeInfo(code) {
@@ -2359,7 +2329,7 @@
     }
 
     function renderWeatherTab(body) {
-        body.appendChild(el('div', 'stats-range-note', '四川德阳 · 旌阳区（约 31.14°N, 104.40°E） · 数据来自 Open-Meteo，由浏览器直接获取'));
+        body.appendChild(el('div', 'stats-range-note', '四川德阳 · 旌阳区 · Open-Meteo'));
         const w = statsUi.weather;
         if (!w && (statsUi.weatherLoading || !statsUi.weatherError)) {
             body.appendChild(el('p', 'empty-hint', '正在获取旌阳区天气…'));
@@ -2411,13 +2381,13 @@
         card.appendChild(main);
 
         const metrics = el('div', 'weather-metrics');
-        metrics.appendChild(weatherMetric('相对湿度', w.humidity != null ? `${Math.round(w.humidity)}%` : '—', 'Open-Meteo 当前值'));
+        metrics.appendChild(weatherMetric('相对湿度', w.humidity != null ? `${Math.round(w.humidity)}%` : '—', '当前值'));
         metrics.appendChild(weatherMetric(
             '风速',
             w.windSpeed != null ? `${fmtNum(w.windSpeed, 1)} m/s` : '—',
-            w.windDirection != null ? `${windDirText(w.windDirection)} · ${Math.round(w.windDirection)}°` : '10 米高度风速',
+            w.windDirection != null ? `${windDirText(w.windDirection)} · ${Math.round(w.windDirection)}°` : '10 米高度',
         ));
-        metrics.appendChild(weatherMetric('降水概率', w.precipProb != null ? `${Math.round(w.precipProb)}%` : '—', '今日最大概率'));
+        metrics.appendChild(weatherMetric('降水概率', w.precipProb != null ? `${Math.round(w.precipProb)}%` : '—', '今日最大'));
         metrics.appendChild(weatherMetric('降水量', w.precipitation != null ? `${fmtNum(w.precipitation, 1)} mm` : '—', '当前时段'));
         metrics.appendChild(weatherMetric('体感温度', w.apparent != null ? `${fmtNum(w.apparent, 1)}°C` : '—', '综合温度、湿度与风'));
         metrics.appendChild(weatherMetric(
@@ -2427,7 +2397,7 @@
         ));
         card.appendChild(metrics);
         body.appendChild(card);
-        body.appendChild(el('p', 'stats-note', '天气由浏览器直接向 Open-Meteo 请求，不经过树莓派；数据缓存 10 分钟，点击「刷新天气」可立即重新获取。'));
+        body.appendChild(el('p', 'stats-note', '数据由浏览器直接获取，缓存 10 分钟。'));
     }
 
     async function loadSystem() {
@@ -2470,7 +2440,7 @@
     }
 
     function renderSystemTab(body) {
-        body.appendChild(el('div', 'stats-range-note', '树莓派系统状态 · 采样数据直接读取 procfs/statvfs，供电状态读取 vcgencmd get_throttled，均服务端缓存 2 秒；仅在本标签打开时刷新'));
+        body.appendChild(el('div', 'stats-range-note', '树莓派系统状态 · 每 5 秒刷新'));
         const s = statsUi.system;
         if (!s && (statsUi.systemLoading || !statsUi.systemError)) {
             body.appendChild(el('p', 'empty-hint', '正在读取树莓派系统状态…'));
@@ -2498,35 +2468,35 @@
         grid.appendChild(sysCard(
             'CPU 使用率',
             cpuPct != null ? `${cpuPct.toFixed(1)}%` : '—',
-            `${cpu.cores || '—'} 核 · ${cpu.percent == null ? '等待采样' : '两次采样增量'}`,
+            `${cpu.cores || '—'} 核`,
             cpuPct,
             cpuPct != null ? levelColor(cpuPct) : null,
         ));
         grid.appendChild(sysCard(
             '内存使用',
             `${memPct.toFixed(1)}%`,
-            `已用 ${fmtSize(mem.used_bytes)} / 总计 ${fmtSize(mem.total_bytes)} · 可用 ${fmtSize(mem.available_bytes)}`,
+            `已用 ${fmtSize(mem.used_bytes)} / ${fmtSize(mem.total_bytes)}`,
             memPct,
             levelColor(memPct),
         ));
         grid.appendChild(sysCard(
             '硬盘剩余',
             disk.total_bytes ? fmtSize(disk.free_bytes) : '—',
-            disk.total_bytes ? `总计 ${fmtSize(disk.total_bytes)} · 已用 ${fmtSize(disk.used_bytes)}（${diskUsedPct.toFixed(1)}%）` : 'statvfs 不可用',
+            disk.total_bytes ? `总计 ${fmtSize(disk.total_bytes)} · 已用 ${diskUsedPct.toFixed(1)}%` : 'statvfs 不可用',
             disk.total_bytes ? diskUsedPct : null,
             levelColor(diskUsedPct),
         ));
         grid.appendChild(sysCard(
             'CPU 温度',
             temp != null ? `${temp.toFixed(1)}°C` : '—',
-            temp != null ? '树莓派热区温度' : '未读取到温度传感器',
+            temp != null ? '热区温度' : '未读取到温度传感器',
             tempPct,
             temp != null ? (temp >= 75 ? '#f87171' : temp >= 60 ? '#fbbf24' : '#2dd4bf') : null,
         ));
         grid.appendChild(sysCard(
             '服务器在线时间',
             fmtUptime(s.uptime_s),
-            `系统自上次启动 · 服务进程已运行 ${fmtUptime(s.service_uptime_s)}`,
+            `系统启动 · 服务已运行 ${fmtUptime(s.service_uptime_s)}`,
             null,
             null,
         ));
@@ -2549,7 +2519,7 @@
         grid.appendChild(sysCard(
             '断线次数',
             `${disconnectCount} 次`,
-            `在线时间清零时累计（服务重启或树莓派重启 +1） · 最近：${lastDisconnect}`,
+            `服务或树莓派重启 +1 · 最近：${lastDisconnect}`,
             null,
             null,
         ));
@@ -2574,7 +2544,7 @@
             } else {
                 thValue = '正常';
                 thColor = '#2dd4bf';
-                thSub = `当前掩码 ${maskText} · 无欠压、频率受限或降频`;
+                thSub = `当前掩码 ${maskText} · 无异常`;
             }
         }
         const thCard = sysCard('供电/降频状态', thValue, thSub, null, null);
@@ -2583,6 +2553,21 @@
             if (valueEl) valueEl.style.color = thColor;
         }
         grid.appendChild(thCard);
+        const p = (statsUi.data && statsUi.data.power) || null;
+        grid.appendChild(sysCard(
+            '估算耗电',
+            p ? (Number(p.energy_wh) || 0).toFixed(2) : '—',
+            p ? `约 ${(Number(p.kwh) || 0).toFixed(4)} kWh` : '等待统计数据',
+            null,
+            null,
+        ));
+        grid.appendChild(sysCard(
+            '当前功率',
+            p ? (Number(p.current_w) || 0).toFixed(1) : '—',
+            p ? '估算值（含 HAT）' : '等待统计数据',
+            null,
+            null,
+        ));
         body.appendChild(grid);
 
         const load = Array.isArray(cpu.load) && cpu.load.length
@@ -2596,13 +2581,13 @@
             body.appendChild(el('p', 'weather-warning', `刷新失败，显示上次结果：${statsUi.systemError}`));
         }
         if (th.available && activeFlags.length) {
-            body.appendChild(el('p', 'weather-warning', `检测到当前供电不足或降频（${activeFlags.join('、')}，当前掩码 ${maskText}）。请检查 5V 电源与 USB-C 线缆是否虚标或压降过大；持续欠压会影响树莓派稳定性。`));
+            body.appendChild(el('p', 'weather-warning', `当前供电不足或降频（${activeFlags.join('、')}，当前掩码 ${maskText}）。请检查 5V 电源与 USB-C 线缆。`));
         }
-        body.appendChild(el('p', 'stats-note', '采样数据来自 /proc/stat、/proc/meminfo、/proc/uptime、/sys/class/thermal 与 os.statvfs；供电/降频状态来自 vcgencmd get_throttled，只展示当前状态位（当前欠压、频率受限、降频中、软温度限频），不显示历史位。CPU 使用率为两次采样之间的增量，服务端缓存 2 秒，前端仅在本标签打开时每 5 秒请求一次，读取本身几乎不占资源。服务器在线时间包含系统启动时长与服务进程运行时长；断线次数由服务端按服务启动次数统计并持久化（在线时间清零，即服务重启或树莓派重启时 +1），浏览器不再额外轮询检测。'));
+        body.appendChild(el('p', 'stats-note', '耗电与当前功率按 CPU 占用和播放状态估算，仅供参考；电价参考见输入框提示。供电状态只显示当前欠压/降频位。'));
     }
 
     function isDataStatsTab() {
-        return statsUi.tab === 'overview' || statsUi.tab === 'trends' || statsUi.tab === 'states';
+        return statsUi.tab === 'overview' || statsUi.tab === 'trends' || statsUi.tab === 'system';
     }
 
     function renderStatsPanel() {
@@ -2623,12 +2608,11 @@
             return;
         }
         if (statsUi.tab === 'trends') renderTrendsTab(body, statsUi.data);
-        else if (statsUi.tab === 'states') renderStatesTab(body, statsUi.data);
         else renderOverviewTab(body, statsUi.data);
     }
 
     function activateStatsTab(tabName) {
-        const allowed = ['overview', 'trends', 'states', 'weather', 'system'];
+        const allowed = ['overview', 'trends', 'weather', 'system'];
         if (!allowed.includes(tabName)) return;
         statsUi.tab = tabName;
         document.querySelectorAll('.stats-tab').forEach((btn) => {
@@ -2649,6 +2633,7 @@
         } else if (tabName === 'system') {
             renderStatsPanel();
             loadSystem();
+            loadStats();
         } else if (!statsUi.data) {
             renderStatsPanel();
             loadStats();
@@ -2754,6 +2739,7 @@
         }
         if (statsUi.tab === 'system') {
             loadSystem();
+            loadStats();
             return;
         }
         loadStats();
@@ -2784,8 +2770,10 @@
             loadClips();
         } else if (name === 'stats') {
             if (statsUi.tab === 'weather') loadWeather();
-            else if (statsUi.tab === 'system') loadSystem();
-            else loadStats();
+            else if (statsUi.tab === 'system') {
+                loadSystem();
+                loadStats();
+            } else loadStats();
         }
     }
 
